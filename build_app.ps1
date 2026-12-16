@@ -1,29 +1,30 @@
-$TOOLCHAIN = "C:/Users/Gianmarco/Projects/video-grab/ps4-store/tools/openorbis/OpenOrbis/PS4Toolchain"
+$TOOLCHAIN = if ($env:OO_PS4_TOOLCHAIN) { $env:OO_PS4_TOOLCHAIN } else { "$env:USERPROFILE/.tools/ps4/OpenOrbis/PS4Toolchain" }
+$env:OO_PS4_TOOLCHAIN = $TOOLCHAIN
+$LLVM_BIN = if ($env:LLVM_BIN) { $env:LLVM_BIN } else { "$env:USERPROFILE/.tools/llvm18/bin" }
+$CLANGXX = if (Test-Path "$LLVM_BIN/clang++.exe") { "$LLVM_BIN/clang++.exe" } else { "clang++" }
+$LLD = if (Test-Path "$LLVM_BIN/ld.lld.exe") { "$LLVM_BIN/ld.lld.exe" } else { "ld.lld" }
 $PROJECT = $PSScriptRoot
 $APP_DIR = "$PROJECT/app"
-$PYTHON = "C:/Users/Gianmarco/AppData/Local/Python/bin/python.exe"
-$CREATE_FSELF = "C:/tmp/create-fself-new.exe"
+$PYTHON = if (Get-Command python -ErrorAction SilentlyContinue) { (Get-Command python).Source } else { "python" }
+$CREATE_FSELF = "$TOOLCHAIN/bin/windows/create-fself.exe"
 $PKGTOOL = "$TOOLCHAIN/bin/windows/PkgTool.Core.dll"
 
-$TITLE_ID = "XBOX00001"
-$CONTENT_ID = "UP9000-XBOX00001_00-XBOXCONFIGURATOR"
+$TITLE_ID = "MRYL00001"
+$CONTENT_ID = "UP9000-MRYL00001_00-MORYLEFAMILYAPP0"
 
 if (-not (Test-Path "$APP_DIR/obj")) { New-Item -ItemType Directory -Path "$APP_DIR/obj" | Out-Null }
 if (-not (Test-Path "$APP_DIR/bin")) { New-Item -ItemType Directory -Path "$APP_DIR/bin" | Out-Null }
 if (-not (Test-Path "$PROJECT/bin")) { New-Item -ItemType Directory -Path "$PROJECT/bin" | Out-Null }
 if (-not (Test-Path "$APP_DIR/assets/payload")) { New-Item -ItemType Directory -Path "$APP_DIR/assets/payload" | Out-Null }
 
-Write-Host "=== Verifying / Building OneFamily Daemon Payload ==="
-if (-not (Test-Path "$PROJECT/bin/onefamily.bin")) {
-    Write-Host "onefamily.bin not found, running build_daemon.ps1..."
-    & powershell -File "$PROJECT/build_daemon.ps1"
-    if ($LASTEXITCODE -ne 0) {
-        Write-Error "Failed to build daemon payload!"
-        exit 1
-    }
+Write-Host "=== Building MorylePad Daemon Payload ==="
+& powershell -ExecutionPolicy Bypass -File "$PROJECT/build_daemon.ps1"
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "Failed to build daemon payload!"
+    exit 1
 }
-Copy-Item "$PROJECT/bin/onefamily.bin" "$APP_DIR/assets/payload/onefamily.bin" -Force
-Write-Host "Copied onefamily.bin to app/assets/payload/onefamily.bin"
+Copy-Item "$PROJECT/bin/morylepad.bin" "$APP_DIR/assets/payload/morylepad.bin" -Force
+Write-Host "Copied morylepad.bin to app/assets/payload/morylepad.bin"
 
 Write-Host "=== Synchronizing Version Header ==="
 & "$PYTHON" "$PROJECT/scripts/generate_version.py"
@@ -74,7 +75,7 @@ foreach ($src in $srcFiles) {
     $obj = "$APP_DIR/obj/$name.o"
     $objFiles += $obj
     Write-Host "  Compiling $name.cpp -> $name.o"
-    & clang++ @CXXFLAGS -o $obj $src
+    & "$CLANGXX" @CXXFLAGS -o $obj $src
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Failed to compile $src"
         exit 1
@@ -111,7 +112,7 @@ $ELF = "$APP_DIR/bin/app.elf"
 $OELF = "$APP_DIR/bin/app.oelf"
 $EBOOT = "$APP_DIR/eboot.bin"
 
-& ld.lld @LDFLAGS @objFiles -o $ELF @LIBS
+& "$LLD" @LDFLAGS @objFiles -o $ELF @LIBS
 if ($LASTEXITCODE -ne 0) {
     Write-Error "Failed to link ELF"
     exit 1
@@ -143,5 +144,6 @@ if ($LASTEXITCODE -ne 0) {
 }
 Pop-Location
 
-Copy-Item "$APP_DIR/$CONTENT_ID.pkg" "$PROJECT/bin/onefamily_companion.pkg" -Force
-Write-Host "=== Build Complete & Validated! Package ready at bin/onefamily_companion.pkg ==="
+if (Test-Path "$PROJECT/bin/morylepad.pkg") { Remove-Item "$PROJECT/bin/morylepad.pkg" -Force }
+Copy-Item "$APP_DIR/$CONTENT_ID.pkg" "$PROJECT/bin/MRL_Pads.pkg" -Force
+Write-Host "=== Build Complete & Validated! Package ready at bin/MRL_Pads.pkg ==="

@@ -1,5 +1,5 @@
 /*
- * OneFamily Daemon for PS4 (GoldHEN)
+ * MorylePad Daemon for PS4 (GoldHEN)
  * Logging Subsystem using Direct Syscalls and Safe Kernel Resolution
  */
 
@@ -12,10 +12,10 @@
 #include <stdarg.h>
 #include <fcntl.h>
 
-#define DAEMON_LOG_PATH_PRIMARY  "/data/onefamily/onefamily.log"
-#define DAEMON_LOG_PATH_FALLBACK "/user/data/onefamily/onefamily.log"
-#define DAEMON_LOG_PREV_PRIMARY  "/data/onefamily/onefamily.prev.log"
-#define DAEMON_LOG_PREV_FALLBACK "/user/data/onefamily/onefamily.prev.log"
+#define DAEMON_LOG_PATH_PRIMARY  "/data/morylepad/morylepad.log"
+#define DAEMON_LOG_PATH_FALLBACK "/user/data/morylepad/morylepad.log"
+#define DAEMON_LOG_PREV_PRIMARY  "/data/morylepad/morylepad.prev.log"
+#define DAEMON_LOG_PREV_FALLBACK "/user/data/morylepad/morylepad.prev.log"
 #define DAEMON_LOG_MAX_BYTES     (1024U * 1024U)
 
 static int g_log_fd = -1;
@@ -42,10 +42,10 @@ static void log_rotate_and_open(void) {
 void daemon_log_init(void) {
     if (g_log_fd < 0) {
         daemon_sys_mkdir("/data", 0777);
-        daemon_sys_mkdir("/data/onefamily", 0777);
+        daemon_sys_mkdir("/data/morylepad", 0777);
         daemon_sys_mkdir("/user", 0777);
         daemon_sys_mkdir("/user/data", 0777);
-        daemon_sys_mkdir("/user/data/onefamily", 0777);
+        daemon_sys_mkdir("/user/data/morylepad", 0777);
 
         log_rotate_and_open();
     }
@@ -108,4 +108,27 @@ void daemon_notify(const char *fmt, ...) {
 
     daemon_log(LOG_LEVEL_INFO, "%s", buffer);
     daemon_kernel_notify(buffer);
+}
+
+void daemon_notify_icon(const char *kind, const char *fmt, ...) {
+    if (!g_daemon_config.enable_notifications) {
+        return;
+    }
+
+    char buffer[256];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(buffer, sizeof(buffer), fmt, args);
+    va_end(args);
+    daemon_log(LOG_LEVEL_INFO, "%s", buffer);
+
+    // Pictures are installed by the MRL Pads app; a missing one means a plain toast.
+    char icon[96];
+    icon[0] = '\0';
+    if (g_daemon_config.notification_icons && kind && kind[0]) {
+        snprintf(icon, sizeof(icon), "/data/morylepad/icons/notify_%s.png", kind);
+        int fd = daemon_sys_open(icon, 0 /* O_RDONLY */, 0);
+        if (fd >= 0) daemon_sys_close(fd); else icon[0] = '\0';
+    }
+    daemon_kernel_notify_icon(buffer, icon);
 }

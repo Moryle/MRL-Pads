@@ -1,7 +1,11 @@
-$TOOLCHAIN = "C:/Users/Gianmarco/Projects/video-grab/ps4-store/tools/openorbis/OpenOrbis/PS4Toolchain"
+$TOOLCHAIN = if ($env:OO_PS4_TOOLCHAIN) { $env:OO_PS4_TOOLCHAIN } else { "$env:USERPROFILE/.tools/ps4/OpenOrbis/PS4Toolchain" }
+$env:OO_PS4_TOOLCHAIN = $TOOLCHAIN
+$LLVM_BIN = if ($env:LLVM_BIN) { $env:LLVM_BIN } else { "$env:USERPROFILE/.tools/llvm18/bin" }
+$CLANG = if (Test-Path "$LLVM_BIN/clang.exe") { "$LLVM_BIN/clang.exe" } else { "clang" }
+$LLD = if (Test-Path "$LLVM_BIN/ld.lld.exe") { "$LLVM_BIN/ld.lld.exe" } else { "ld.lld" }
 $PROJECT = $PSScriptRoot
-$PYTHON = "C:/Users/Gianmarco/AppData/Local/Python/bin/python.exe"
-$CREATE_FSELF = "C:/tmp/create-fself-new.exe"
+$PYTHON = if (Get-Command python -ErrorAction SilentlyContinue) { (Get-Command python).Source } else { "python" }
+$CREATE_FSELF = "$TOOLCHAIN/bin/windows/create-fself.exe"
 $DAEMON_DIR = "$PROJECT/daemon"
 
 if (-not (Test-Path "$DAEMON_DIR/obj")) { New-Item -ItemType Directory -Path "$DAEMON_DIR/obj" | Out-Null }
@@ -26,7 +30,7 @@ $CFLAGS = @(
     "-D__ORBIS__"
 )
 
-Write-Host "=== Compiling OneFamily Daemon Sources ==="
+Write-Host "=== Compiling MorylePad Daemon Sources ==="
 
 $srcFiles = @(
     "$DAEMON_DIR/src/daemon_syscalls.c",
@@ -36,6 +40,7 @@ $srcFiles = @(
     "$DAEMON_DIR/src/config.c",
     "$DAEMON_DIR/src/log.c",
     "$DAEMON_DIR/src/controller_detect.c",
+    "$DAEMON_DIR/src/audio_probe.c",
     "$DAEMON_DIR/src/translator.c",
     "$DAEMON_DIR/src/generic_hid.c",
     "$DAEMON_DIR/src/bt_driver.c"
@@ -47,7 +52,7 @@ foreach ($f in $srcFiles) {
     $obj = "$DAEMON_DIR/obj/$name.o"
     $objFiles += $obj
     Write-Host "  Compiling $name.c -> daemon/obj/$name.o"
-    & clang @CFLAGS -o $obj $f
+    & "$CLANG" @CFLAGS -o $obj $f
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Failed to compile $f"
         exit 1
@@ -55,7 +60,7 @@ foreach ($f in $srcFiles) {
 }
 Write-Host "All daemon sources compiled OK"
 
-Write-Host "=== Linking OneFamily Daemon ELF ==="
+Write-Host "=== Linking MorylePad Daemon ELF ==="
 $LDFLAGS = @(
     "-m", "elf_x86_64",
     "-pie",
@@ -69,10 +74,10 @@ $LIBS = @(
     "-lkernel"
 )
 
-$ELF = "$PROJECT/bin/onefamily.elf"
-$BIN = "$PROJECT/bin/onefamily.bin"
+$ELF = "$PROJECT/bin/morylepad.elf"
+$BIN = "$PROJECT/bin/morylepad.bin"
 
-& ld.lld @LDFLAGS -o $ELF @objFiles @LIBS
+& "$LLD" @LDFLAGS -o $ELF @objFiles @LIBS
 if ($LASTEXITCODE -ne 0) {
     Write-Error "Failed to link daemon ELF!"
     exit 1
@@ -86,4 +91,4 @@ if (Test-Path $CREATE_FSELF) {
     Copy-Item $ELF $BIN -Force
 }
 
-Write-Host "=== Build Complete! Generated bin/onefamily.elf and bin/onefamily.bin ==="
+Write-Host "=== Build Complete! Generated bin/morylepad.elf and bin/morylepad.bin ==="

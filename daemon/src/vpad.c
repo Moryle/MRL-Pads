@@ -1,5 +1,5 @@
 /*
- * Virtual DualShock 4 Device Handler for OneFamily Daemon
+ * Virtual DualShock 4 Device Handler for Moryle Family Daemon
  * Creates native Virtual DualShock 4 (Device Type 1) via libScePad
  * Compatible with XMB, PS4 games, homebrew, and system overlays
  * Supports Multi-User & Player Slot binding via libSceUserService & libSceMbus
@@ -12,6 +12,7 @@
 #include "log.h"
 #include "daemon_syscalls.h"
 #include "ds4.h"
+#include "audio_probe.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -68,6 +69,7 @@ typedef int (*sceUserServiceInitialize_t)(void *params);
 typedef int (*sceUserServiceGetInitialUser_t)(SceUserServiceUserId *userId);
 typedef int (*sceUserServiceGetLoginUserIdList_t)(SceUserServiceLoginUserIdList *userIdList);
 typedef int (*sceUserServiceGetUserName_t)(SceUserServiceUserId userId, char *userName, size_t size);
+typedef int (*sceUserServiceGetUserColor_t)(SceUserServiceUserId userId, int *outColor);
 
 static int g_hMbus = 0;
 static int g_hPad = 0;
@@ -76,6 +78,7 @@ static int g_hHidControl = 0;
 static int g_vpad_handle = -1;
 static bool g_vpad_active = false;
 static vpad_rumble_cb_t g_rumble_cb = NULL;
+static vpad_slot_rumble_cb_t g_slot_rumble_cb = NULL;
 
 typedef struct {
     int handle;
@@ -104,8 +107,20 @@ typedef struct {
     uint64_t device_key;
     SceUserServiceUserId bound_user_id;
     bool needs_user_picker;
+    bool user_identified;
+    bool user_notified;
+    int8_t remote_slot_hint;
+    uint32_t insert_failures;
+    uint64_t opened_at_us;
     uint64_t ps_pulse_until_us;
     bool ps_pulse_active;
+    bool is_copilot;
+    bool party_handset;
+    uint8_t party_bits;      // raw Buzz! colour bits of this handset (BUZZ_BTN_*), party slots only
+    int copilot_target_slot;
+    OrbisPadData last_raw_input;
+    bool has_raw_input;
+    uint64_t last_input_rx_us;
 } VPadSlotState;
 
 static VPadSlotState g_slots[VPAD_MAX_SLOTS];
@@ -142,11 +157,19 @@ static sceUserServiceInitialize_t           p_sceUserServiceInitialize = NULL;
 static sceUserServiceGetInitialUser_t       p_sceUserServiceGetInitialUser = NULL;
 static sceUserServiceGetLoginUserIdList_t   p_sceUserServiceGetLoginUserIdList = NULL;
 static sceUserServiceGetUserName_t          p_sceUserServiceGetUserName = NULL;
+static sceUserServiceGetUserColor_t         p_sceUserServiceGetUserColor = NULL;
 
 static int s_assigned_slot = 1;
 static char s_assigned_username[64] = "Player 1";
 static int s_last_login_count = -1;
+static SceUserServiceUserId s_prev_login_users[SCE_USER_SERVICE_MAX_LOGIN_USERS];
+static bool s_prev_login_init = false;
 static uint64_t s_last_add_device_us = 0;
+static uint64_t s_last_close_device_us = 0;
+static bool s_shutting_down = false;
+static bool g_vibe_override_active = false;
+static uint8_t g_vibe_override_lg = 0;
+static uint8_t g_vibe_override_sm = 0;
 
 struct ElevateArgs {
     uint64_t target_authid;
@@ -290,6 +313,7 @@ static void init_user_service(void) {
             daemon_sys_dlsym(g_hUserService, "sceUserServiceGetInitialUser", (void**)&p_sceUserServiceGetInitialUser);
             daemon_sys_dlsym(g_hUserService, "sceUserServiceGetLoginUserIdList", (void**)&p_sceUserServiceGetLoginUserIdList);
             daemon_sys_dlsym(g_hUserService, "sceUserServiceGetUserName", (void**)&p_sceUserServiceGetUserName);
+            daemon_sys_dlsym(g_hUserService, "sceUserServiceGetUserColor", (void**)&p_sceUserServiceGetUserColor);
             if (p_sceUserServiceInitialize) {
                 int r = p_sceUserServiceInitialize(NULL);
                 daemon_log(LOG_LEVEL_INFO, "sceUserServiceInitialize() = 0x%08X", r);
@@ -482,6 +506,9 @@ static void vpad_poweroff_physical_ds4(void) {
     }
 }
 
+static bool vpad_uid_valid(SceUserServiceUserId uid);
+static bool vpad_uid_already_bound(SceUserServiceUserId uid, int exclude_slot);
+
 static int vpad_bind_user_slot(int slot_idx, ConfigMode mode, int *out_slot, char *out_username, size_t username_len) {
     if (slot_idx < 0 || slot_idx >= VPAD_MAX_SLOTS || !g_slots[slot_idx].active || g_slots[slot_idx].handle < 0) {
         return -1;
@@ -512,9 +539,46 @@ static int vpad_bind_user_slot(int slot_idx, ConfigMode mode, int *out_slot, cha
     }
     s_last_login_count = num_logged_in;
 
+    SceUserServiceUserId target_user = SCE_USER_SERVICE_USER_ID_INVALID;
+    int player_slot = slot_idx + 1;
+    bool open_picker = false;
+
+    /*
+     * Buzz! handsets ride along on the account in front, in every mode, and
+     * never see "Who is using this controller?".
+     *
+     * A handset that took an account through that picker took it away from the
+     * pad that had it -- the console keeps one picker-chosen pad per account.
+     * Unplug the hub and the account had no pad at all: the home screen
+     * ignored the controller still in your hand until it was switched off and
+     * on. sceMbusBindDeviceWithUserId adds a device to an account instead, so
+     * the controller you had keeps it and the handsets just join in.
+     *
+     * Nothing is lost by sharing. The PS2 Buzz! games read each handset from
+     * the daemon's party state file (see "party state file" below), not from
+     * the account a handset is on.
+     */
+    if (g_slots[slot_idx].party_handset) {
+        SceUserServiceUserId initial = SCE_USER_SERVICE_USER_ID_INVALID;
+        if (p_sceUserServiceGetInitialUser &&
+            p_sceUserServiceGetInitialUser(&initial) == 0 && vpad_uid_valid(initial)) {
+            target_user = initial;
+        } else if (num_logged_in > 0) {
+            target_user = valid_users[0];
+        }
+        if (vpad_uid_valid(target_user)) {
+            player_slot = 1;
+            daemon_log(LOG_LEVEL_INFO, "Virtual slot %d (Buzz! handset): sharing user 0x%08X, no profile picker",
+                       slot_idx, target_user);
+        } else if (mode != CONFIG_MODE_AUTO) {
+            // Nobody signed in yet: the picker is the sign-in screen.
+            open_picker = true;
+        }
+    }
+
     // In AUTO mode, never force sceMbusBindDeviceWithUserId:
     // always let the user choose the profile via the native Orbis OS "Who is using this controller?" screen.
-    if (mode == CONFIG_MODE_AUTO) {
+    if (mode == CONFIG_MODE_AUTO && !vpad_uid_valid(target_user)) {
         int player_slot = slot_idx + 1;
         g_slots[slot_idx].assigned_slot = player_slot;
         if (g_slots[slot_idx].assigned_username[0] == '\0') {
@@ -533,11 +597,9 @@ static int vpad_bind_user_slot(int slot_idx, ConfigMode mode, int *out_slot, cha
         return 0;
     }
 
-    SceUserServiceUserId target_user = SCE_USER_SERVICE_USER_ID_INVALID;
-    int player_slot = slot_idx + 1;
-    bool open_picker = false;
-
-    if (mode == CONFIG_MODE_SECONDARY) {
+    if (g_slots[slot_idx].party_handset) {
+        // decided above
+    } else if (mode == CONFIG_MODE_SECONDARY) {
         // Explicitly forced to Player 2 (coexistence with physical DS4 on Player 1)
         int user_idx = slot_idx + 1;
         if (num_logged_in > user_idx) {
@@ -561,8 +623,22 @@ static int vpad_bind_user_slot(int slot_idx, ConfigMode mode, int *out_slot, cha
     }
 
     if (!open_picker && target_user == SCE_USER_SERVICE_USER_ID_INVALID && p_sceUserServiceGetInitialUser) {
-        p_sceUserServiceGetInitialUser(&target_user);
-        player_slot = 1;
+        /*
+         * The initial user belongs to whoever took it first. A pad that finds
+         * the account already taken stays unbound, which is what puts the
+         * native "Who is using this controller?" screen in front of it.
+         * (Buzz! handsets are the exception, handled above: they share.)
+         */
+        SceUserServiceUserId initial = SCE_USER_SERVICE_USER_ID_INVALID;
+        if (p_sceUserServiceGetInitialUser(&initial) == 0 && vpad_uid_valid(initial) &&
+            !vpad_uid_already_bound(initial, slot_idx)) {
+            target_user = initial;
+            player_slot = 1;
+        } else {
+            open_picker = true;
+            daemon_log(LOG_LEVEL_INFO, "Virtual slot %d: initial user 0x%08X already in use — leaving unbound for the profile picker",
+                       slot_idx, initial);
+        }
     }
 
     g_slots[slot_idx].assigned_slot = player_slot;
@@ -587,7 +663,17 @@ static int vpad_bind_user_slot(int slot_idx, ConfigMode mode, int *out_slot, cha
         int r = p_sceMbusBindDeviceWithUserId(g_slots[slot_idx].handle, target_user);
         daemon_log(LOG_LEVEL_INFO, "sceMbusBindDeviceWithUserId(slot=%d, handle=0x%X, user=0x%08X, player=%d, name='%s') = 0x%08X",
                    slot_idx, g_slots[slot_idx].handle, target_user, player_slot, g_slots[slot_idx].assigned_username, r);
-        if (r < 0) {
+        if (r == 0) {
+            if (p_sceUserServiceGetUserColor) {
+                int ucol = -1;
+                if (p_sceUserServiceGetUserColor(target_user, &ucol) == 0 && ucol >= 0 && ucol < 4) {
+                    player_slot = ucol + 1;
+                    g_slots[slot_idx].assigned_slot = player_slot;
+                }
+            }
+            g_slots[slot_idx].user_identified = true;
+            g_slots[slot_idx].user_notified = true;
+        } else if (r < 0) {
             daemon_log(LOG_LEVEL_WARN, "sceMbusBindDeviceWithUserId failed (0x%08X) — falling back to PS button pulse", r);
             vpad_pulse_ps_button_slot(slot_idx);
         }
@@ -679,6 +765,288 @@ const char* vpad_get_assigned_user(void) {
     return s_assigned_username;
 }
 
+static void vpad_sync_global_handle(void) {
+    bool any_active = false;
+    int first_hw = -1;
+    for (int i = 0; i < VPAD_MAX_SLOTS; i++) {
+        if (g_slots[i].active) {
+            any_active = true;
+            if (!g_slots[i].is_copilot && g_slots[i].handle >= 0 && first_hw < 0) {
+                first_hw = g_slots[i].handle;
+            }
+        }
+    }
+    g_vpad_active = any_active;
+    g_vpad_handle = first_hw;
+}
+
+static void vpad_delete_kernel_handle_only(int slot) {
+    if (slot < 0 || slot >= VPAD_MAX_SLOTS) return;
+    int handle = g_slots[slot].handle;
+    if (handle >= 0) {
+        if (p_scePadSetConnection) {
+            p_scePadSetConnection(handle, 0);
+        }
+        if (p_sceMbusDisconnectDevice) {
+            p_sceMbusDisconnectDevice(handle);
+        }
+        daemon_sys_usleep(30000);
+        if (p_scePadVirtualDeviceDeleteDevice) {
+            p_scePadVirtualDeviceDeleteDevice(handle);
+        }
+        s_last_close_device_us = daemon_sys_time_us();
+    }
+    g_slots[slot].handle = -1;
+    vpad_sync_global_handle();
+}
+
+static int vpad_count_copilots_for(int target_slot) {
+    int n = 0;
+    for (int i = 0; i < VPAD_MAX_SLOTS; i++) {
+        if (g_slots[i].active && g_slots[i].is_copilot && g_slots[i].copilot_target_slot == target_slot) {
+            n++;
+        }
+    }
+    return n;
+}
+
+static int vpad_pick_copilot_target(int exclude_slot) {
+    int best_confirmed = -1;
+    int best_conf_score = 0x7FFFFFFF;
+    int best_any = -1;
+    int best_any_score = 0x7FFFFFFF;
+
+    for (int i = 0; i < VPAD_MAX_SLOTS; i++) {
+        if (i == exclude_slot) continue;
+        if (!g_slots[i].active || g_slots[i].is_copilot || g_slots[i].handle < 0) continue;
+        int cps = vpad_count_copilots_for(i);
+        int pslot = (g_slots[i].assigned_slot > 0) ? g_slots[i].assigned_slot : (i + 1);
+        int score = cps * 100 + pslot;
+        if (g_slots[i].user_identified) {
+            if (score < best_conf_score) {
+                best_conf_score = score;
+                best_confirmed = i;
+            }
+        } else {
+            if (score < best_any_score) {
+                best_any_score = score;
+                best_any = i;
+            }
+        }
+    }
+    return (best_confirmed >= 0) ? best_confirmed : best_any;
+}
+
+static void vpad_format_copilot_name(int slot, int target) {
+    const char *base = (target >= 0 && target < VPAD_MAX_SLOTS && g_slots[target].assigned_username[0] != '\0')
+        ? g_slots[target].assigned_username : "Player";
+    char tmp[36];
+    strncpy(tmp, base, sizeof(tmp) - 1);
+    tmp[sizeof(tmp) - 1] = '\0';
+    snprintf(g_slots[slot].assigned_username, sizeof(g_slots[slot].assigned_username), "Co-Pilot -> %s", tmp);
+}
+
+static void vpad_sync_copilots_for(int target) {
+    if (target < 0 || target >= VPAD_MAX_SLOTS) return;
+    for (int i = 0; i < VPAD_MAX_SLOTS; i++) {
+        if (g_slots[i].active && g_slots[i].is_copilot && g_slots[i].copilot_target_slot == target) {
+            g_slots[i].bound_user_id = g_slots[target].bound_user_id;
+            g_slots[i].assigned_slot = g_slots[target].assigned_slot;
+            g_slots[i].user_identified = g_slots[target].user_identified;
+            vpad_format_copilot_name(i, target);
+        }
+    }
+}
+
+static bool vpad_convert_to_copilot(int slot, int target, const char *reason, bool notify) {
+    if (slot < 0 || slot >= VPAD_MAX_SLOTS || target < 0 || target >= VPAD_MAX_SLOTS || slot == target) {
+        return false;
+    }
+    if (!g_slots[target].active || g_slots[target].is_copilot || g_slots[target].handle < 0) {
+        return false;
+    }
+
+    if (g_slots[slot].handle >= 0) {
+        vpad_delete_kernel_handle_only(slot);
+    }
+
+    g_slots[slot].active = true;
+    g_slots[slot].is_copilot = true;
+    g_slots[slot].copilot_target_slot = target;
+    g_slots[slot].bound_user_id = g_slots[target].bound_user_id;
+    g_slots[slot].assigned_slot = g_slots[target].assigned_slot;
+    g_slots[slot].user_identified = true;
+    g_slots[slot].user_notified = true;
+    g_slots[slot].ps_pulse_active = false;
+    g_slots[slot].remote_slot_hint = -1;
+    vpad_format_copilot_name(slot, target);
+
+    // Repoint any existing Co-Pilots that targeted 'slot' onto 'target' so they don't orphan
+    for (int k = 0; k < VPAD_MAX_SLOTS; k++) {
+        if (k != slot && k != target && g_slots[k].active && g_slots[k].is_copilot &&
+            g_slots[k].copilot_target_slot == slot) {
+            g_slots[k].copilot_target_slot = target;
+        }
+    }
+    vpad_sync_copilots_for(target);
+
+    daemon_log(LOG_LEVEL_INFO,
+               "Virtual slot %d converted to Co-Pilot -> Slot %d (Player %d, '%s', reason=%s)",
+               slot, target, g_slots[slot].assigned_slot, g_slots[target].assigned_username,
+               reason ? reason : "overflow");
+    if (notify) {
+        daemon_notify("MorylePad: %s -> Co-Pilot P%d (%s)",
+                      reason ? reason : "Overflow",
+                      g_slots[slot].assigned_slot,
+                      g_slots[target].assigned_username);
+    }
+    bt_driver_write_status();
+    bt_driver_refresh_settings();
+    return true;
+}
+
+static int vpad_pick_idle_victim(int exclude_slot, uint64_t now_us, bool confirmed_only) {
+    int best_unconfirmed = -1;
+    uint64_t oldest_unconfirmed_ts = UINT64_MAX;
+    int best_idle = -1;
+    uint64_t oldest_input_ts = UINT64_MAX;
+
+    for (int i = 0; i < VPAD_MAX_SLOTS; i++) {
+        if (i == exclude_slot || !g_slots[i].active || g_slots[i].is_copilot || g_slots[i].handle < 0) continue;
+        if (confirmed_only && !g_slots[i].user_identified) continue;
+        if (!confirmed_only && !g_slots[i].user_identified && g_slots[i].opened_at_us != 0 &&
+            (now_us - g_slots[i].opened_at_us) >= 3000000ULL) {
+            if (g_slots[i].opened_at_us < oldest_unconfirmed_ts) {
+                oldest_unconfirmed_ts = g_slots[i].opened_at_us;
+                best_unconfirmed = i;
+            }
+        }
+        uint64_t act_ts = (g_slots[i].last_input_rx_us != 0) ? g_slots[i].last_input_rx_us : g_slots[i].opened_at_us;
+        if (act_ts < oldest_input_ts) {
+            oldest_input_ts = act_ts;
+            best_idle = i;
+        }
+    }
+    if (!confirmed_only && best_unconfirmed >= 0) return best_unconfirmed;
+    return best_idle;
+}
+
+static bool vpad_promote_copilot_slot(int slot) {
+    if (s_shutting_down) return false;
+    if (slot < 0 || slot >= VPAD_MAX_SLOTS || !g_slots[slot].active || !g_slots[slot].is_copilot) {
+        return false;
+    }
+
+    if (p_scePadVirtualDeviceAddDevice) {
+        ScePadVirtualDeviceParam param;
+        memset(&param, 0, sizeof(param));
+        param.size = sizeof(param);
+        param.type = 1;
+        param.flags = 0;
+
+        int vHandle = -1;
+        int ret = p_scePadVirtualDeviceAddDevice(&param, &vHandle);
+        if (ret < 0 || vHandle < 0) {
+            if (vpad_elevate_creds(0) == 0) {
+                ret = p_scePadVirtualDeviceAddDevice(&param, &vHandle);
+                vpad_elevate_creds(1);
+            }
+        }
+        if (ret == 0 && vHandle >= 0) {
+            g_slots[slot].handle = vHandle;
+            g_slots[slot].is_copilot = false;
+            g_slots[slot].copilot_target_slot = -1;
+            g_slots[slot].bound_user_id = SCE_USER_SERVICE_USER_ID_INVALID;
+            g_slots[slot].user_identified = false;
+            g_slots[slot].user_notified = false;
+            g_slots[slot].remote_slot_hint = -1;
+            g_slots[slot].has_sent_first = false;
+            memset(&g_slots[slot].last_sent_data, 0, sizeof(OrbisPadData));
+            g_slots[slot].last_color_r = 0;
+            g_slots[slot].last_color_g = 0;
+            g_slots[slot].last_color_b = 0;
+            g_slots[slot].last_rumble_lg = 0;
+            g_slots[slot].last_rumble_sm = 0;
+            g_slots[slot].last_raw_rumble_lg = 0;
+            g_slots[slot].last_raw_rumble_sm = 0;
+            g_slots[slot].last_rumble_change_us = 0;
+            g_slots[slot].last_rumble_send_us = 0;
+            g_slots[slot].stop_retries_remaining = 0;
+            g_slots[slot].insert_failures = 0;
+            g_slots[slot].last_ps_state = 0;
+            g_slots[slot].ps_pulse_active = false;
+            g_slots[slot].ps_pulse_until_us = 0;
+            g_slots[slot].opened_at_us = daemon_sys_time_us();
+            g_slots[slot].assigned_slot = slot + 1;
+            snprintf(g_slots[slot].assigned_username, sizeof(g_slots[slot].assigned_username), "Selecting Profile...");
+            vpad_sync_global_handle();
+            s_last_add_device_us = g_slots[slot].opened_at_us;
+            if (p_scePadSetConnection) {
+                p_scePadSetConnection(vHandle, 1);
+            }
+            if (g_daemon_config.mode != CONFIG_MODE_AUTO || g_slots[slot].party_handset) {
+                vpad_bind_user_slot(slot, g_daemon_config.mode, NULL, NULL, 0);
+            }
+            daemon_log(LOG_LEVEL_INFO, "Co-Pilot Slot %d promoted to hardware Virtual DS4 (handle=0x%X)", slot, vHandle);
+            daemon_notify("MorylePad: Pad Promoted to Free Player Slot (Select Profile)");
+            bt_driver_write_status();
+            bt_driver_refresh_settings();
+            return true;
+        }
+    }
+
+    int next_target = vpad_pick_copilot_target(slot);
+    if (next_target >= 0) {
+        return vpad_convert_to_copilot(slot, next_target, "Re-Routed", true);
+    }
+    return false;
+}
+
+static bool vpad_uid_valid(SceUserServiceUserId uid) {
+    return (uid != SCE_USER_SERVICE_USER_ID_INVALID && uid != 0 && (uint32_t)uid != 0xFFFFFFFFU);
+}
+
+static bool vpad_uid_already_bound(SceUserServiceUserId uid, int exclude_slot) {
+    if (!vpad_uid_valid(uid)) return false;
+    for (int i = 0; i < VPAD_MAX_SLOTS; i++) {
+        if (i != exclude_slot && g_slots[i].active && g_slots[i].bound_user_id == uid) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool vpad_assign_slot_to_user(int s, SceUserServiceUserId uid, int slot_num_1based) {
+    if (s < 0 || s >= VPAD_MAX_SLOTS || !g_slots[s].active || g_slots[s].is_copilot || !vpad_uid_valid(uid)) return false;
+    g_slots[s].bound_user_id = uid;
+    g_slots[s].assigned_slot = slot_num_1based;
+    g_slots[s].user_identified = true;
+    g_slots[s].assigned_username[0] = '\0';
+    if (p_sceUserServiceGetUserName) {
+        p_sceUserServiceGetUserName(uid, g_slots[s].assigned_username, sizeof(g_slots[s].assigned_username));
+    }
+    if (g_slots[s].assigned_username[0] == '\0') {
+        snprintf(g_slots[s].assigned_username, sizeof(g_slots[s].assigned_username), "User %d", slot_num_1based);
+    }
+    if (s == 0) {
+        s_assigned_slot = g_slots[s].assigned_slot;
+        strncpy(s_assigned_username, g_slots[s].assigned_username, sizeof(s_assigned_username) - 1);
+        s_assigned_username[sizeof(s_assigned_username) - 1] = '\0';
+    }
+    vpad_sync_copilots_for(s);
+    if (!g_slots[s].user_notified) {
+        g_slots[s].user_notified = true;
+        daemon_notify_icon(g_slots[s].party_handset ? "buzz" : NULL, "MorylePad: Player %d -> %s Connected",
+                      g_slots[s].assigned_slot, g_slots[s].assigned_username);
+    }
+    daemon_log(LOG_LEVEL_INFO, "Virtual DS4 slot %d bound to Player %d ('%s', uid=0x%08X)",
+               s, g_slots[s].assigned_slot, g_slots[s].assigned_username, uid);
+    // Diagnostic, off unless audio_probe = 1: this is the first moment a real
+    // userId exists for a virtual pad, which is what sceAudioOutOpen wants.
+    audio_probe_run(uid, g_slots[s].assigned_slot);
+    return true;
+}
+
 void vpad_check_user_rebind(ConfigMode mode) {
     if (!g_vpad_active || g_vpad_handle < 0 || !p_sceUserServiceGetLoginUserIdList) {
         return;
@@ -692,10 +1060,224 @@ void vpad_check_user_rebind(ConfigMode mode) {
     if (p_sceUserServiceGetLoginUserIdList(&list) == 0) {
         int num_logged_in = 0;
         for (int i = 0; i < SCE_USER_SERVICE_MAX_LOGIN_USERS; i++) {
-            if (list.userId[i] != SCE_USER_SERVICE_USER_ID_INVALID && list.userId[i] != 0 && (uint32_t)list.userId[i] != 0xFFFFFFFFU) {
+            if (vpad_uid_valid(list.userId[i])) {
                 num_logged_in++;
+            } else {
+                list.userId[i] = SCE_USER_SERVICE_USER_ID_INVALID;
             }
         }
+
+        if (!s_prev_login_init) {
+            for (int i = 0; i < SCE_USER_SERVICE_MAX_LOGIN_USERS; i++) {
+                s_prev_login_users[i] = list.userId[i];
+            }
+            s_prev_login_init = true;
+        }
+
+        bool meta_changed = false;
+        for (int s = 0; s < VPAD_MAX_SLOTS; s++) {
+            if (!g_slots[s].active) continue;
+            if (vpad_uid_valid(g_slots[s].bound_user_id) && !g_slots[s].is_copilot) {
+                bool still_in = false;
+                for (int u = 0; u < SCE_USER_SERVICE_MAX_LOGIN_USERS; u++) {
+                    if (list.userId[u] == g_slots[s].bound_user_id) {
+                        int actual_pslot = u + 1;
+                        if (p_sceUserServiceGetUserColor) {
+                            int ucol = -1;
+                            if (p_sceUserServiceGetUserColor(list.userId[u], &ucol) == 0 && ucol >= 0 && ucol < 4) {
+                                actual_pslot = ucol + 1;
+                            }
+                        }
+                        if (g_slots[s].assigned_slot != actual_pslot) {
+                            g_slots[s].assigned_slot = actual_pslot;
+                            vpad_sync_copilots_for(s);
+                            meta_changed = true;
+                        }
+                        still_in = true;
+                        break;
+                    }
+                }
+                if (!still_in) {
+                    g_slots[s].bound_user_id = SCE_USER_SERVICE_USER_ID_INVALID;
+                    g_slots[s].user_identified = false;
+                    g_slots[s].user_notified = false;
+                    g_slots[s].remote_slot_hint = -1;
+                    vpad_sync_copilots_for(s);
+                    meta_changed = true;
+                }
+            }
+        }
+
+        // Step 1: Match newly signed-in users (!was_present) to unbound virtual hardware slots
+        for (int u = 0; u < SCE_USER_SERVICE_MAX_LOGIN_USERS; u++) {
+            SceUserServiceUserId uid = list.userId[u];
+            if (!vpad_uid_valid(uid) || vpad_uid_already_bound(uid, -1)) continue;
+            bool was_present = false;
+            for (int k = 0; k < SCE_USER_SERVICE_MAX_LOGIN_USERS; k++) {
+                if (s_prev_login_users[k] == uid) {
+                    was_present = true;
+                    break;
+                }
+            }
+            if (!was_present) {
+                int chosen = -1;
+                for (int s = 0; s < VPAD_MAX_SLOTS; s++) {
+                    if (g_slots[s].active && !g_slots[s].is_copilot && !g_slots[s].user_identified && g_slots[s].remote_slot_hint == u) {
+                        chosen = s;
+                        break;
+                    }
+                }
+                if (chosen < 0) {
+                    for (int s = 0; s < VPAD_MAX_SLOTS; s++) {
+                        if (g_slots[s].active && !g_slots[s].is_copilot && !g_slots[s].user_identified) {
+                            chosen = s;
+                            break;
+                        }
+                    }
+                }
+                if (chosen >= 0) {
+                    int actual_pslot = u + 1;
+                    if (p_sceUserServiceGetUserColor) {
+                        int ucol = -1;
+                        if (p_sceUserServiceGetUserColor(uid, &ucol) == 0 && ucol >= 0 && ucol < 4) {
+                            actual_pslot = ucol + 1;
+                        }
+                    }
+                    if (vpad_assign_slot_to_user(chosen, uid, actual_pslot)) {
+                        meta_changed = true;
+                    }
+                }
+            }
+        }
+
+        // Step 2: Match already-signed-in users via PS4 lightbar color / sceUserServiceGetUserColor,
+        // clean up displaced slots without leaking kernel handles, and handle >4 controller overflow!
+        uint64_t now_rebind = daemon_sys_time_us();
+        for (int s = 0; s < VPAD_MAX_SLOTS; s++) {
+            if (!g_slots[s].active || g_slots[s].is_copilot || g_slots[s].user_identified) continue;
+            int hint = g_slots[s].remote_slot_hint;
+            if (hint >= 0 && hint < SCE_USER_SERVICE_MAX_LOGIN_USERS) {
+                SceUserServiceUserId uid = SCE_USER_SERVICE_USER_ID_INVALID;
+                int matched_u = hint;
+                if (p_sceUserServiceGetUserColor) {
+                    for (int u = 0; u < SCE_USER_SERVICE_MAX_LOGIN_USERS; u++) {
+                        if (!vpad_uid_valid(list.userId[u])) continue;
+                        int ucol = -1;
+                        if (p_sceUserServiceGetUserColor(list.userId[u], &ucol) == 0 && ucol == hint) {
+                            uid = list.userId[u];
+                            matched_u = u;
+                            break;
+                        }
+                    }
+                }
+                int actual_pslot = matched_u + 1;
+                if (p_sceUserServiceGetUserColor) {
+                    int ucol = -1;
+                    if (p_sceUserServiceGetUserColor(uid, &ucol) == 0 && ucol >= 0 && ucol < 4) {
+                        actual_pslot = ucol + 1;
+                    }
+                } else {
+                    if (!vpad_uid_valid(uid)) {
+                        uid = list.userId[hint];
+                        actual_pslot = hint + 1;
+                    }
+                }
+                if (vpad_uid_valid(uid)) {
+                    /*
+                     * Buzz! handsets share the account in front (see
+                     * vpad_bind_user_slot). A handset joining an account takes
+                     * it from nobody, and a pad picking an account handsets are
+                     * on does not push them off it.
+                     */
+                    if (g_slots[s].party_handset) {
+                        if (vpad_assign_slot_to_user(s, uid, actual_pslot)) meta_changed = true;
+                        continue;
+                    }
+                    for (int k = 0; k < VPAD_MAX_SLOTS; k++) {
+                        if (k != s && g_slots[k].active && !g_slots[k].is_copilot && !g_slots[k].party_handset &&
+                            g_slots[k].bound_user_id == uid) {
+                            if (g_daemon_config.overflow_mode == 1) {
+                                g_slots[k].bound_user_id = SCE_USER_SERVICE_USER_ID_INVALID;
+                            } else {
+                                vpad_slot_close(k);
+                            }
+                        }
+                    }
+                    if (vpad_assign_slot_to_user(s, uid, actual_pslot)) {
+                        if (g_daemon_config.overflow_mode == 1) {
+                            for (int k = 0; k < VPAD_MAX_SLOTS; k++) {
+                                if (k != s && g_slots[k].active && !g_slots[k].is_copilot &&
+                                    g_slots[k].user_identified && g_slots[k].bound_user_id == SCE_USER_SERVICE_USER_ID_INVALID) {
+                                    vpad_convert_to_copilot(k, s, "Profile Moved", true);
+                                }
+                            }
+                        }
+                        meta_changed = true;
+                        continue;
+                    }
+                }
+            }
+
+            if (mode == CONFIG_MODE_AUTO && g_slots[s].opened_at_us != 0 &&
+                (now_rebind - g_slots[s].opened_at_us) >= 8000000ULL) {
+                int unbound_slots = 0;
+                for (int j = 0; j < VPAD_MAX_SLOTS; j++) {
+                    if (g_slots[j].active && !g_slots[j].is_copilot && !g_slots[j].user_identified) unbound_slots++;
+                }
+                if (unbound_slots == 1 && num_logged_in == 1) {
+                    for (int u = 0; u < SCE_USER_SERVICE_MAX_LOGIN_USERS; u++) {
+                        SceUserServiceUserId uid = list.userId[u];
+                        if (vpad_uid_valid(uid) && !vpad_uid_already_bound(uid, s)) {
+                            int actual_pslot = u + 1;
+                            if (p_sceUserServiceGetUserColor) {
+                                int ucol = -1;
+                                if (p_sceUserServiceGetUserColor(uid, &ucol) == 0 && ucol >= 0 && ucol < 4) {
+                                    actual_pslot = ucol + 1;
+                                }
+                            }
+                            if (vpad_assign_slot_to_user(s, uid, actual_pslot)) {
+                                meta_changed = true;
+                            }
+                            break;
+                        }
+                    }
+                    continue;
+                }
+            }
+
+            // Overflow Protection: If PS4 already has 4 users signed in (max Orbis OS limit) and a 5th+ virtual
+            // controller could not obtain its own profile after 3.2s, attach as Co-Pilot (or evict idle slot).
+            if (num_logged_in >= SCE_USER_SERVICE_MAX_LOGIN_USERS && g_slots[s].opened_at_us != 0 &&
+                (now_rebind - g_slots[s].opened_at_us) >= 3200000ULL && g_daemon_config.overflow_mode != 0) {
+                if (g_daemon_config.overflow_mode == 1) {
+                    int target = vpad_pick_copilot_target(s);
+                    if (target >= 0 && vpad_convert_to_copilot(s, target, "4 Users Full", true)) {
+                        meta_changed = true;
+                        continue;
+                    }
+                } else if (g_daemon_config.overflow_mode == 2) {
+                    int victim = vpad_pick_idle_victim(s, now_rebind, true);
+                    if (victim >= 0 && g_slots[victim].user_identified) {
+                        daemon_log(LOG_LEVEL_INFO, "Overflow Takeover: converting idle slot %d to Co-Pilot so slot %d can claim profile", victim, s);
+                        if (vpad_convert_to_copilot(victim, s, "Takeover Idle", true) || true) {
+                            g_slots[s].opened_at_us = now_rebind;
+                            vpad_pulse_ps_button_slot(s);
+                            meta_changed = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        for (int i = 0; i < SCE_USER_SERVICE_MAX_LOGIN_USERS; i++) {
+            s_prev_login_users[i] = list.userId[i];
+        }
+
+        if (meta_changed) {
+            bt_driver_write_status();
+            bt_driver_refresh_settings();
+        }
+
         if (s_last_login_count == -1) {
             s_last_login_count = num_logged_in;
         } else if (num_logged_in != s_last_login_count) {
@@ -704,11 +1286,14 @@ void vpad_check_user_rebind(ConfigMode mode) {
                        prev_count, num_logged_in);
             s_last_login_count = num_logged_in;
             for (int i = 0; i < VPAD_MAX_SLOTS; i++) {
-                if (g_slots[i].active && g_slots[i].handle >= 0) {
+                if (g_slots[i].active && !g_slots[i].is_copilot && g_slots[i].handle >= 0) {
                     if (g_daemon_config.mode != CONFIG_MODE_AUTO && p_scePadSetConnection) {
                         p_scePadSetConnection(g_slots[i].handle, 1);
                     }
-                    if (mode == CONFIG_MODE_AUTO) {
+                    if (mode == CONFIG_MODE_AUTO && g_slots[i].party_handset) {
+                        // Buzz! handsets follow the account in front, picker-free.
+                        if (num_logged_in > 0) vpad_bind_user_slot(i, mode, NULL, NULL, 0);
+                    } else if (mode == CONFIG_MODE_AUTO) {
                         if (num_logged_in == 0) {
                             daemon_sys_usleep(100000);
                             vpad_pulse_ps_button_slot(i);
@@ -794,6 +1379,9 @@ static int vpad_ensure_subsystem(void) {
         }
     }
 
+    // Ensure libSceUserService is ALWAYS loaded even in CONFIG_MODE_AUTO so vpad_check_user_rebind works
+    init_user_service();
+
     if (!p_scePadVirtualDeviceAddDevice || !p_scePadVirtualDeviceInsertData) {
         daemon_log(LOG_LEVEL_ERROR, "VirtualDevice APIs not exported by libScePad");
         return -2;
@@ -803,6 +1391,10 @@ static int vpad_ensure_subsystem(void) {
 }
 
 int vpad_slot_open_dev(VPadSource source, uint64_t device_key, int *out_slot) {
+    return vpad_slot_open_dev_ex(source, device_key, false, out_slot);
+}
+
+int vpad_slot_open_dev_ex(VPadSource source, uint64_t device_key, bool party_handset, int *out_slot) {
     if (vpad_ensure_subsystem() != 0) {
         return -1;
     }
@@ -829,9 +1421,12 @@ int vpad_slot_open_dev(VPadSource source, uint64_t device_key, int *out_slot) {
         return -1;
     }
 
-    // Settle guard (Issue #110): prevent consecutive AddDevice calls while SceLoginMgr opens the user picker
+    // Settle guards: allow SceLoginMgr time after AddDevice AND allow SceMbus time after DeleteDevice on reconnect
     uint64_t now_open = daemon_sys_time_us();
-    if (s_last_add_device_us != 0 && (now_open - s_last_add_device_us) < 2500000ULL) {
+    if (s_last_close_device_us != 0 && (now_open - s_last_close_device_us) < 400000ULL) {
+        return -16; // EBUSY: let Mbus finish DEVICE_REMOVED before reopening profile picker
+    }
+    if (s_last_add_device_us != 0 && (now_open - s_last_add_device_us) < 1500000ULL) {
         return -16; // EBUSY: defer until SceLoginMgr settles
     }
 
@@ -844,6 +1439,19 @@ int vpad_slot_open_dev(VPadSource source, uint64_t device_key, int *out_slot) {
     }
     if (!any_prior_active && g_daemon_config.mode == CONFIG_MODE_MERGE && source == VPAD_SOURCE_USB) {
         vpad_poweroff_physical_ds4();
+    }
+
+    if (p_sceUserServiceGetLoginUserIdList && !s_prev_login_init) {
+        SceUserServiceLoginUserIdList init_list;
+        for (int i = 0; i < SCE_USER_SERVICE_MAX_LOGIN_USERS; i++) {
+            init_list.userId[i] = SCE_USER_SERVICE_USER_ID_INVALID;
+        }
+        if (p_sceUserServiceGetLoginUserIdList(&init_list) == 0) {
+            for (int i = 0; i < SCE_USER_SERVICE_MAX_LOGIN_USERS; i++) {
+                s_prev_login_users[i] = vpad_uid_valid(init_list.userId[i]) ? init_list.userId[i] : SCE_USER_SERVICE_USER_ID_INVALID;
+            }
+            s_prev_login_init = true;
+        }
     }
 
     ScePadVirtualDeviceParam param;
@@ -862,6 +1470,40 @@ int vpad_slot_open_dev(VPadSource source, uint64_t device_key, int *out_slot) {
         }
     }
     if (ret < 0 || vHandle < 0) {
+        if (g_daemon_config.overflow_mode == 2) {
+            int victim = vpad_pick_idle_victim(slot, daemon_sys_time_us(), false);
+            if (victim >= 0) {
+                daemon_log(LOG_LEVEL_INFO, "AddDevice failed (0x%08X): closing idle slot %d to free virtual device handle", ret, victim);
+                vpad_slot_close(victim);
+                daemon_sys_usleep(50000);
+                if (vpad_elevate_creds(0) == 0) {
+                    ret = p_scePadVirtualDeviceAddDevice(&param, &vHandle);
+                    vpad_elevate_creds(1);
+                } else {
+                    ret = p_scePadVirtualDeviceAddDevice(&param, &vHandle);
+                }
+            }
+        }
+    }
+    if (ret < 0 || vHandle < 0) {
+        if (g_daemon_config.overflow_mode == 1) {
+            int target = vpad_pick_copilot_target(slot);
+            if (target >= 0) {
+                memset(&g_slots[slot], 0, sizeof(VPadSlotState));
+                g_slots[slot].handle = -1;
+                g_slots[slot].active = true;
+                g_slots[slot].source = source;
+                g_slots[slot].device_key = device_key;
+                g_slots[slot].opened_at_us = daemon_sys_time_us();
+                g_slots[slot].last_input_rx_us = g_slots[slot].opened_at_us;
+                g_slots[slot].remote_slot_hint = -1;
+                g_slots[slot].party_handset = party_handset;
+                vpad_convert_to_copilot(slot, target, "4-Pad Cap", true);
+                s_last_add_device_us = g_slots[slot].opened_at_us;
+                if (out_slot) *out_slot = slot;
+                return 0;
+            }
+        }
         daemon_log(LOG_LEVEL_ERROR, "scePadVirtualDeviceAddDevice(type 1) failed for slot %d: 0x%08X", slot, ret);
         return ret;
     }
@@ -872,11 +1514,16 @@ int vpad_slot_open_dev(VPadSource source, uint64_t device_key, int *out_slot) {
     g_slots[slot].active = true;
     g_slots[slot].source = source;
     g_slots[slot].device_key = device_key;
+    g_slots[slot].bound_user_id = SCE_USER_SERVICE_USER_ID_INVALID;
     g_slots[slot].assigned_slot = slot + 1;
-    snprintf(g_slots[slot].assigned_username, sizeof(g_slots[slot].assigned_username), "User %d", slot + 1);
+    g_slots[slot].remote_slot_hint = -1;
+    g_slots[slot].copilot_target_slot = -1;
+    g_slots[slot].party_handset = party_handset;
+    g_slots[slot].opened_at_us = daemon_sys_time_us();
+    g_slots[slot].last_input_rx_us = g_slots[slot].opened_at_us;
+    snprintf(g_slots[slot].assigned_username, sizeof(g_slots[slot].assigned_username), "Selecting Profile...");
 
-    g_vpad_active = true;
-    g_vpad_handle = vHandle;
+    vpad_sync_global_handle();
 
     daemon_log(LOG_LEVEL_INFO, "Virtual DS4 Slot %d (%s, dev_key=0x%llX) registered with handle=0x%X",
                slot, source == VPAD_SOURCE_BT ? "Bluetooth" : "USB", (unsigned long long)device_key, vHandle);
@@ -888,7 +1535,7 @@ int vpad_slot_open_dev(VPadSource source, uint64_t device_key, int *out_slot) {
 
     // In AUTO mode, SceLoginMgr opens "Who is using this controller?" natively on SCE_MBUS_EVENT_DEVICE_ADDED;
     // never emit an automatic PS button pulse here (Issue #101).
-    if (g_daemon_config.mode != CONFIG_MODE_AUTO) {
+    if (g_daemon_config.mode != CONFIG_MODE_AUTO || party_handset) {
         vpad_bind_user_slot(slot, g_daemon_config.mode, NULL, NULL, 0);
     }
 
@@ -914,9 +1561,10 @@ void vpad_slot_close(int slot) {
         return;
     }
 
+    bool was_hw = !g_slots[slot].is_copilot;
     int handle = g_slots[slot].handle;
-    daemon_log(LOG_LEVEL_INFO, "Closing Virtual Pad Slot %d (handle=0x%X, source=%d)",
-               slot, handle, g_slots[slot].source);
+    daemon_log(LOG_LEVEL_INFO, "Closing Virtual Pad Slot %d (handle=0x%X, source=%d, copilot=%d)",
+               slot, handle, g_slots[slot].source, g_slots[slot].is_copilot ? 1 : 0);
 
     if (handle >= 0) {
         if (p_scePadSetConnection) {
@@ -929,22 +1577,20 @@ void vpad_slot_close(int slot) {
         if (p_scePadVirtualDeviceDeleteDevice) {
             p_scePadVirtualDeviceDeleteDevice(handle);
         }
+        s_last_close_device_us = daemon_sys_time_us();
     }
 
     memset(&g_slots[slot], 0, sizeof(VPadSlotState));
     g_slots[slot].handle = -1;
+    g_slots[slot].copilot_target_slot = -1;
+    vpad_sync_global_handle();
 
-    bool any_active = false;
-    for (int i = 0; i < VPAD_MAX_SLOTS; i++) {
-        if (g_slots[i].active) {
-            any_active = true;
-            g_vpad_handle = g_slots[i].handle;
-            break;
+    if (was_hw) {
+        for (int c = 0; c < VPAD_MAX_SLOTS; c++) {
+            if (g_slots[c].active && g_slots[c].is_copilot && g_slots[c].copilot_target_slot == slot) {
+                vpad_promote_copilot_slot(c);
+            }
         }
-    }
-    if (!any_active) {
-        g_vpad_active = false;
-        g_vpad_handle = -1;
     }
 }
 
@@ -962,17 +1608,199 @@ int vpad_get_assigned_slot_num(int slot) {
     return 1;
 }
 
+const char* vpad_get_assigned_user_slot(int slot) {
+    if (slot >= 0 && slot < VPAD_MAX_SLOTS && g_slots[slot].active && g_slots[slot].assigned_username[0] != '\0') {
+        return g_slots[slot].assigned_username;
+    }
+    return "None";
+}
+
+bool vpad_slot_is_user_confirmed(int slot) {
+    if (slot >= 0 && slot < VPAD_MAX_SLOTS && g_slots[slot].active) {
+        return g_slots[slot].user_identified;
+    }
+    return false;
+}
+
+int vpad_get_confirmed_slot_count(void) {
+    int n = 0;
+    for (int i = 0; i < VPAD_MAX_SLOTS; i++) {
+        if (g_slots[i].active && !g_slots[i].is_copilot && g_slots[i].user_identified) {
+            n++;
+        }
+    }
+    return n;
+}
+
+bool vpad_slot_is_copilot(int slot) {
+    if (slot >= 0 && slot < VPAD_MAX_SLOTS && g_slots[slot].active) {
+        return g_slots[slot].is_copilot;
+    }
+    return false;
+}
+
+int vpad_slot_get_copilot_target_player(int slot) {
+    if (slot >= 0 && slot < VPAD_MAX_SLOTS && g_slots[slot].active) {
+        if (g_slots[slot].is_copilot && g_slots[slot].copilot_target_slot >= 0 &&
+            g_slots[slot].copilot_target_slot < VPAD_MAX_SLOTS &&
+            g_slots[g_slots[slot].copilot_target_slot].active) {
+            return g_slots[g_slots[slot].copilot_target_slot].assigned_slot;
+        }
+        return g_slots[slot].assigned_slot;
+    }
+    return 1;
+}
+
+bool vpad_cycle_copilot_target(int slot) {
+    if (slot < 0 || slot >= VPAD_MAX_SLOTS || !g_slots[slot].active || !g_slots[slot].is_copilot) {
+        return false;
+    }
+    int cur = g_slots[slot].copilot_target_slot;
+    for (int step = 1; step <= VPAD_MAX_SLOTS; step++) {
+        int probe = (cur + step + VPAD_MAX_SLOTS) % VPAD_MAX_SLOTS;
+        if (probe != slot && g_slots[probe].active && !g_slots[probe].is_copilot && g_slots[probe].handle >= 0) {
+            if (probe == cur) return false;
+            return vpad_convert_to_copilot(slot, probe, "Switched", true);
+        }
+    }
+    return false;
+}
+
+int vpad_total_active_count(void) {
+    int n = 0;
+    for (int i = 0; i < VPAD_MAX_SLOTS; i++) {
+        if (g_slots[i].active) n++;
+    }
+    return n;
+}
+
 int vpad_init(void) {
     int slot = -1;
     return vpad_slot_open(VPAD_SOURCE_USB, &slot);
 }
 
+/*
+ * ------------------------------------------------------------ party state file
+ *
+ * A public, game-neutral interface for anything that needs each Buzz! handset
+ * on its own -- typically a feature script for a PS2 Buzz! game running in the
+ * PS4's PS2 emulator. Those games read the handsets over USB, which the
+ * emulator does not pass through, so a script has to write handset bits into
+ * the game's memory, and the only pad read such a script has, GetPad, answers
+ * every index with the same word: one press lands on all four handsets.
+ *
+ * The daemon already knows which handset pressed what, so it says so directly:
+ *
+ *   /data/morylepad/buzz.state
+ *   MRLBUZZ1 seq=<n> word=<hex> conn=<hex>
+ *
+ *   word  20 bits, handset h in bits h*5 .. h*5+4, the disc's own bit order
+ *         (red, yellow, green, orange, blue) -- the BUZZ_BTN_* order.
+ *   conn  bit h set when handset h has a controller behind it.
+ *   seq   bumps on every write. Rewritten on every change and every 250 ms, so
+ *         a script that sees seq stop moving knows the daemon is gone and lets
+ *         go of every button rather than holding the last one down.
+ *
+ * Who is which handset:
+ *   - a Buzz! handset is its own number on the hub (buzzer 3 is handset 3);
+ *   - any other pad the daemon drives (DualSense, Xbox, ...) takes the lowest
+ *     handset no live buzzer is on, in the order the pads connected. On those,
+ *     Cross is red, and the d-pad or the face buttons are the four colours:
+ *     Left/Square blue, Right/Circle orange, Up/Triangle green, Down/R1 yellow.
+ */
+#define PARTY_STATE_PATH      "/data/morylepad/buzz.state"
+#define PARTY_HANDSETS        4
+#define PARTY_HEARTBEAT_US    250000ULL
+
+static uint32_t s_party_last_word = 0xFFFFFFFFu;
+static uint32_t s_party_last_conn = 0xFFFFFFFFu;
+static uint32_t s_party_seq = 0;
+static uint64_t s_party_last_write_us = 0;
+
+void vpad_slot_set_party_bits(int slot, uint8_t mask) {
+    if (slot >= 0 && slot < VPAD_MAX_SLOTS && g_slots[slot].active) {
+        g_slots[slot].party_bits = (uint8_t)(mask & 0x1F);
+    }
+}
+
+static uint8_t vpad_pad_to_party_bits(uint32_t b) {
+    uint8_t bits = 0;
+    if (b & DS4_BUTTON_CROSS)                              bits |= (1u << 0); // red
+    if (b & (DS4_BUTTON_DPAD_DOWN  | DS4_BUTTON_R1))       bits |= (1u << 1); // yellow
+    if (b & (DS4_BUTTON_DPAD_UP    | DS4_BUTTON_TRIANGLE)) bits |= (1u << 2); // green
+    if (b & (DS4_BUTTON_DPAD_RIGHT | DS4_BUTTON_CIRCLE))   bits |= (1u << 3); // orange
+    if (b & (DS4_BUTTON_DPAD_LEFT  | DS4_BUTTON_SQUARE))   bits |= (1u << 4); // blue
+    return bits;
+}
+
+static void vpad_party_compute(uint32_t *out_word, uint32_t *out_conn) {
+    uint32_t word = 0, conn = 0;
+
+    // Buzz! handsets first: each keeps its own number.
+    for (int i = 0; i < VPAD_MAX_SLOTS; i++) {
+        if (!g_slots[i].active || !g_slots[i].party_handset) continue;
+        int h = (int)(g_slots[i].device_key & 0xFF);
+        if (h < 0 || h >= PARTY_HANDSETS || (conn & (1u << h))) continue;
+        conn |= (1u << h);
+        word |= (uint32_t)(g_slots[i].party_bits & 0x1F) << (h * 5);
+    }
+
+    // Every other pad fills the free handsets, lowest first.
+    for (int i = 0; i < VPAD_MAX_SLOTS; i++) {
+        if (!g_slots[i].active || g_slots[i].party_handset) continue;
+        int h = 0;
+        while (h < PARTY_HANDSETS && (conn & (1u << h))) h++;
+        if (h >= PARTY_HANDSETS) break;
+        conn |= (1u << h);
+        if (g_slots[i].has_raw_input) {
+            word |= (uint32_t)vpad_pad_to_party_bits(g_slots[i].last_raw_input.buttons) << (h * 5);
+        }
+    }
+
+    *out_word = word;
+    *out_conn = conn;
+}
+
+static void vpad_party_write(uint32_t word, uint32_t conn, uint64_t now) {
+    s_party_seq++;
+    s_party_last_word = word;
+    s_party_last_conn = conn;
+    s_party_last_write_us = now;
+
+    int fd = daemon_sys_open(PARTY_STATE_PATH, 0x0001 | 0x0200 | 0x0400 /* O_WRONLY|O_CREAT|O_TRUNC */, 0666);
+    if (fd < 0) {
+        daemon_sys_mkdir("/data", 0777);
+        daemon_sys_mkdir("/data/morylepad", 0777);
+        fd = daemon_sys_open(PARTY_STATE_PATH, 0x0001 | 0x0200 | 0x0400, 0666);
+        if (fd < 0) return;
+    }
+    char line[64];
+    int n = snprintf(line, sizeof(line), "MRLBUZZ1 seq=%u word=%05X conn=%X\n",
+                     (unsigned)s_party_seq, (unsigned)(word & 0xFFFFF), (unsigned)(conn & 0xF));
+    if (n > 0) daemon_sys_write(fd, line, (size_t)n);
+    daemon_sys_close(fd);
+}
+
+void vpad_poll_party_state(void) {
+    uint32_t word, conn;
+    vpad_party_compute(&word, &conn);
+    uint64_t now = daemon_sys_time_us();
+    if (word != s_party_last_word || conn != s_party_last_conn ||
+        (now - s_party_last_write_us) >= PARTY_HEARTBEAT_US) {
+        vpad_party_write(word, conn, now);
+    }
+}
+
 void vpad_shutdown(void) {
+    s_shutting_down = true;
     for (int i = 0; i < VPAD_MAX_SLOTS; i++) {
         if (g_slots[i].active) {
             vpad_slot_close(i);
         }
     }
+    // Nothing is held any more: say so before going quiet.
+    vpad_party_write(0, 0, daemon_sys_time_us());
+    s_shutting_down = false;
     g_vpad_active = false;
     g_vpad_handle = -1;
     vpad_elevate_creds(1);
@@ -982,46 +1810,117 @@ bool vpad_is_active(void) {
     return g_vpad_active;
 }
 
+static void vpad_merge_input_frame(OrbisPadData *dst_out, const OrbisPadData *src_in) {
+    if (!dst_out || !src_in) return;
+    dst_out->buttons |= src_in->buttons;
+    if (src_in->analogButtons.l2 > dst_out->analogButtons.l2) {
+        dst_out->analogButtons.l2 = src_in->analogButtons.l2;
+    }
+    if (src_in->analogButtons.r2 > dst_out->analogButtons.r2) {
+        dst_out->analogButtons.r2 = src_in->analogButtons.r2;
+    }
+    if (abs_diff(src_in->leftStick.x, 128) > abs_diff(dst_out->leftStick.x, 128)) {
+        dst_out->leftStick.x = src_in->leftStick.x;
+    }
+    if (abs_diff(src_in->leftStick.y, 128) > abs_diff(dst_out->leftStick.y, 128)) {
+        dst_out->leftStick.y = src_in->leftStick.y;
+    }
+    if (abs_diff(src_in->rightStick.x, 128) > abs_diff(dst_out->rightStick.x, 128)) {
+        dst_out->rightStick.x = src_in->rightStick.x;
+    }
+    if (abs_diff(src_in->rightStick.y, 128) > abs_diff(dst_out->rightStick.y, 128)) {
+        dst_out->rightStick.y = src_in->rightStick.y;
+    }
+    for (uint8_t f = 0; f < src_in->touch.fingers && dst_out->touch.fingers < 2; f++) {
+        dst_out->touch.touch[dst_out->touch.fingers++] = src_in->touch.touch[f];
+    }
+    bool dst_moving = (dst_out->acell.x > 0.05f || dst_out->acell.x < -0.05f ||
+                       dst_out->acell.y > 0.05f || dst_out->acell.y < -0.05f ||
+                       dst_out->acell.z > 0.05f || dst_out->acell.z < -0.05f);
+    bool src_moving = (src_in->acell.x > 0.08f || src_in->acell.x < -0.08f ||
+                       src_in->acell.y > 0.08f || src_in->acell.y < -0.08f ||
+                       src_in->acell.z > 0.08f || src_in->acell.z < -0.08f);
+    if (!dst_moving && src_moving) {
+        dst_out->acell = src_in->acell;
+        dst_out->vel = src_in->vel;
+        dst_out->quat = src_in->quat;
+    }
+}
+
 int vpad_send_data_slot(int slot, const OrbisPadData *data) {
-    if (slot < 0 || slot >= VPAD_MAX_SLOTS || !g_slots[slot].active || g_slots[slot].handle < 0 || !p_scePadVirtualDeviceInsertData || !data) {
+    if (slot < 0 || slot >= VPAD_MAX_SLOTS || !p_scePadVirtualDeviceInsertData || !data) {
+        return -1;
+    }
+    if (!g_slots[slot].active) {
+        return -2;
+    }
+
+    uint64_t now = daemon_sys_time_us();
+    g_slots[slot].last_raw_input = *data;
+    g_slots[slot].has_raw_input = true;
+    if (data->buttons != 0 || data->analogButtons.l2 > 12 || data->analogButtons.r2 > 12 ||
+        data->touch.fingers > 0 ||
+        abs_diff(data->leftStick.x, 128) > 14 || abs_diff(data->leftStick.y, 128) > 14 ||
+        abs_diff(data->rightStick.x, 128) > 14 || abs_diff(data->rightStick.y, 128) > 14) {
+        g_slots[slot].last_input_rx_us = now;
+    }
+
+    int dst = slot;
+    if (g_slots[slot].is_copilot) {
+        int t = g_slots[slot].copilot_target_slot;
+        if (t < 0 || t >= VPAD_MAX_SLOTS || !g_slots[t].active || g_slots[t].is_copilot || g_slots[t].handle < 0) {
+            if (!vpad_promote_copilot_slot(slot)) {
+                return 0;
+            }
+        }
+        dst = g_slots[slot].is_copilot ? g_slots[slot].copilot_target_slot : slot;
+    }
+    if (dst < 0 || dst >= VPAD_MAX_SLOTS || !g_slots[dst].active || g_slots[dst].is_copilot || g_slots[dst].handle < 0) {
         return -1;
     }
 
-    VPadSlotState *s = &g_slots[slot];
-    uint64_t now = daemon_sys_time_us();
+    VPadSlotState *s = &g_slots[dst];
+    OrbisPadData merged_in = s->has_raw_input ? s->last_raw_input : *data;
+    for (int c = 0; c < VPAD_MAX_SLOTS; c++) {
+        if (c != dst && g_slots[c].active && g_slots[c].is_copilot &&
+            g_slots[c].copilot_target_slot == dst && g_slots[c].has_raw_input) {
+            vpad_merge_input_frame(&merged_in, &g_slots[c].last_raw_input);
+        }
+    }
+    const OrbisPadData *eff_data = &merged_in;
 
     // Check for active touch or motion inputs (angular velocity in ScePadData offset 0x2C / OpenOrbis 'acell')
-    bool has_touch = (data->touch.fingers > 0) || ((data->buttons & DS4_BUTTON_TOUCHPAD) != 0);
-    bool has_motion = (data->acell.x > 0.05f || data->acell.x < -0.05f ||
-                       data->acell.y > 0.05f || data->acell.y < -0.05f ||
-                       data->acell.z > 0.05f || data->acell.z < -0.05f);
+    bool has_touch = (eff_data->touch.fingers > 0) || ((eff_data->buttons & DS4_BUTTON_TOUCHPAD) != 0);
+    bool has_motion = (eff_data->acell.x > 0.05f || eff_data->acell.x < -0.05f ||
+                       eff_data->acell.y > 0.05f || eff_data->acell.y < -0.05f ||
+                       eff_data->acell.z > 0.05f || eff_data->acell.z < -0.05f);
 
     // Determine if pad is in neutral / resting state
-    bool is_neutral = (data->buttons == 0 &&
+    bool is_neutral = (eff_data->buttons == 0 &&
                        !has_touch && !has_motion &&
-                       data->analogButtons.l2 <= 4 &&
-                       data->analogButtons.r2 <= 4 &&
-                       abs_diff(data->leftStick.x, 128) <= 4 &&
-                       abs_diff(data->leftStick.y, 128) <= 4 &&
-                       abs_diff(data->rightStick.x, 128) <= 4 &&
-                       abs_diff(data->rightStick.y, 128) <= 4);
+                       eff_data->analogButtons.l2 <= 4 &&
+                       eff_data->analogButtons.r2 <= 4 &&
+                       abs_diff(eff_data->leftStick.x, 128) <= 4 &&
+                       abs_diff(eff_data->leftStick.y, 128) <= 4 &&
+                       abs_diff(eff_data->rightStick.x, 128) <= 4 &&
+                       abs_diff(eff_data->rightStick.y, 128) <= 4);
 
     bool state_changed = false;
     if (!s->has_sent_first) {
         state_changed = true;
-    } else if (data->buttons != s->last_sent_data.buttons) {
+    } else if (eff_data->buttons != s->last_sent_data.buttons) {
         state_changed = true;
-    } else if (abs_diff(data->leftStick.x, s->last_sent_data.leftStick.x) > 1 ||
-               abs_diff(data->leftStick.y, s->last_sent_data.leftStick.y) > 1 ||
-               abs_diff(data->rightStick.x, s->last_sent_data.rightStick.x) > 1 ||
-               abs_diff(data->rightStick.y, s->last_sent_data.rightStick.y) > 1) {
+    } else if (abs_diff(eff_data->leftStick.x, s->last_sent_data.leftStick.x) > 1 ||
+               abs_diff(eff_data->leftStick.y, s->last_sent_data.leftStick.y) > 1 ||
+               abs_diff(eff_data->rightStick.x, s->last_sent_data.rightStick.x) > 1 ||
+               abs_diff(eff_data->rightStick.y, s->last_sent_data.rightStick.y) > 1) {
         state_changed = true;
-    } else if (abs_diff(data->analogButtons.l2, s->last_sent_data.analogButtons.l2) > 2 ||
-               abs_diff(data->analogButtons.r2, s->last_sent_data.analogButtons.r2) > 2) {
+    } else if (abs_diff(eff_data->analogButtons.l2, s->last_sent_data.analogButtons.l2) > 2 ||
+               abs_diff(eff_data->analogButtons.r2, s->last_sent_data.analogButtons.r2) > 2) {
         state_changed = true;
-    } else if (data->touch.fingers != s->last_sent_data.touch.fingers ||
-               (data->touch.fingers > 0 && (data->touch.touch[0].x != s->last_sent_data.touch.touch[0].x ||
-                                            data->touch.touch[0].y != s->last_sent_data.touch.touch[0].y))) {
+    } else if (eff_data->touch.fingers != s->last_sent_data.touch.fingers ||
+               (eff_data->touch.fingers > 0 && (eff_data->touch.touch[0].x != s->last_sent_data.touch.touch[0].x ||
+                                                eff_data->touch.touch[0].y != s->last_sent_data.touch.touch[0].y))) {
         state_changed = true;
     } else if (has_motion) {
         state_changed = true;
@@ -1030,8 +1929,8 @@ int vpad_send_data_slot(int slot, const OrbisPadData *data) {
     // Rate-limiting: throttle neutral idle frames at 60 Hz (~16.6ms) to keep SceMbus alive.
     // Deliver button/touch transitions immediately (0 ms lag), while pacing continuous analog-only updates at 250 Hz (4 ms).
     bool urgent_change = (!s->has_sent_first ||
-                          data->buttons != s->last_sent_data.buttons ||
-                          data->touch.fingers != s->last_sent_data.touch.fingers ||
+                          eff_data->buttons != s->last_sent_data.buttons ||
+                          eff_data->touch.fingers != s->last_sent_data.touch.fingers ||
                           s->ps_pulse_active);
     if (is_neutral && !state_changed) {
         if ((now - s->last_send_time_us) < 16666ULL) {
@@ -1046,13 +1945,13 @@ int vpad_send_data_slot(int slot, const OrbisPadData *data) {
         s->packet_counter = 1;
     }
 
-    OrbisPadData send_data = *data;
+    OrbisPadData send_data = *eff_data;
     if (s->ps_pulse_active) {
         if (now < s->ps_pulse_until_us) {
             send_data.buttons |= DS4_BUTTON_PS;
         } else {
             s->ps_pulse_active = false;
-            daemon_log(LOG_LEVEL_INFO, "vpad_pulse_ps_button_slot(%d): PS button pulse complete, native user picker launched", slot);
+            daemon_log(LOG_LEVEL_INFO, "vpad_pulse_ps_button_slot(%d): PS button pulse complete, native user picker launched", dst);
         }
     }
     // ScePadData offset 104 is connectedCount (must be 1 for valid connected state)
@@ -1071,11 +1970,6 @@ int vpad_send_data_slot(int slot, const OrbisPadData *data) {
     }
 
     // Capacitive Touchpad Emulation for Touchpad Click:
-    // On official DualShock 4 hardware, clicking the touchpad microswitch physically requires
-    // resting a finger on the capacitive touch surface. Games like Ghost of Tsushima, Horizon,
-    // God of War, Spider-Man, The Last of Us, and The Witcher 3 verify touch.fingers > 0
-    // when ORBIS_PAD_BUTTON_TOUCH_PAD is pressed, completely ignoring the click if fingers == 0.
-    // If the controller has no native capacitive touch data, synthesize a valid centered touch point.
     if ((send_data.buttons & DS4_BUTTON_TOUCHPAD) && send_data.touch.fingers == 0) {
         send_data.touch.fingers = 1;
         send_data.touch.touch[0].finger = 0;
@@ -1087,22 +1981,33 @@ int vpad_send_data_slot(int slot, const OrbisPadData *data) {
     s->last_send_time_us = now;
     s->last_sent_data = send_data;
     s->has_sent_first = true;
+    if (ret == 0) {
+        s->insert_failures = 0;
+    } else {
+        s->insert_failures++;
+        if (s->insert_failures >= 10) {
+            daemon_log(LOG_LEVEL_WARN, "Virtual Pad Slot %d (h=0x%X) InsertData failed %u times (rc=0x%08X) — resetting virtual pad",
+                       dst, s->handle, s->insert_failures, ret);
+            vpad_slot_close(dst);
+            return (dst == slot) ? -2 : 0;
+        }
+    }
 
-    int ps_now = (data->buttons & DS4_BUTTON_PS) ? 1 : 0;
+    int ps_now = (eff_data->buttons & DS4_BUTTON_PS) ? 1 : 0;
     if (ps_now != s->last_ps_state) {
         s->last_ps_state = ps_now;
         if (s->logged_ps_transitions < 10) {
             daemon_log(LOG_LEVEL_INFO, "vpad_send_data_slot(%d): PS Button %s (btn=0x%08X, ret=0x%08X)",
-                       slot, ps_now ? "ACTIVE" : "RELEASED", data->buttons, ret);
+                       dst, ps_now ? "ACTIVE" : "RELEASED", eff_data->buttons, ret);
             s->logged_ps_transitions++;
         }
     }
 
     if (s->logged_insert_packets < 5 || (ret != 0 && s->logged_insert_packets < 25) ||
-        (data->buttons != s->last_logged_buttons && s->logged_insert_packets < 60)) {
+        (eff_data->buttons != s->last_logged_buttons && s->logged_insert_packets < 60)) {
         daemon_log(LOG_LEVEL_INFO, "InsertData(slot=%d, h=0x%X, btn=0x%08X, lx=%d, ly=%d) -> 0x%08X",
-                   slot, s->handle, data->buttons, data->leftStick.x, data->leftStick.y, ret);
-        s->last_logged_buttons = data->buttons;
+                   dst, s->handle, eff_data->buttons, eff_data->leftStick.x, eff_data->leftStick.y, ret);
+        s->last_logged_buttons = eff_data->buttons;
         s->logged_insert_packets++;
     }
 
@@ -1120,6 +2025,16 @@ int vpad_send_data(const OrbisPadData *data) {
 
 void vpad_set_rumble_callback(vpad_rumble_cb_t cb) {
     g_rumble_cb = cb;
+}
+
+void vpad_set_slot_rumble_callback(vpad_slot_rumble_cb_t cb) {
+    g_slot_rumble_cb = cb;
+}
+
+void vpad_set_vibe_override(bool active, uint8_t lg, uint8_t sm) {
+    g_vibe_override_active = active;
+    g_vibe_override_lg = lg;
+    g_vibe_override_sm = sm;
 }
 
 void vpad_poll_rumble(void) {
@@ -1150,7 +2065,7 @@ void vpad_poll_rumble(void) {
     if (!p_scePadVirtualDeviceGetRemoteSetting) return;
 
     for (int i = 0; i < VPAD_MAX_SLOTS; i++) {
-        if (!g_slots[i].active || g_slots[i].handle < 0) continue;
+        if (!g_slots[i].active || g_slots[i].is_copilot || g_slots[i].handle < 0) continue;
 
         uint8_t setting[128];
         memset(setting, 0, sizeof(setting));
@@ -1162,6 +2077,20 @@ void vpad_poll_rumble(void) {
             uint8_t cg = setting[6];
             uint8_t cb = setting[7];
             uint64_t now = daemon_sys_time_us();
+
+            // Capture PS4 user color signature once bound in "Who is using this controller?"
+            // Check Pink/Purple BEFORE Blue/Red so dim/medium P4 Pink (both R>=3 and B>=3) never misclassifies!
+            if ((cr > 0 || cg > 0 || cb > 0) && g_slots[i].remote_slot_hint < 0) {
+                if (cr >= 3 && cb >= 3 && cg < cr && cg < cb && cr <= cb * 3 && cb <= cr * 3) {
+                    g_slots[i].remote_slot_hint = 3; // Player 4 Pink/Purple (Dim/Bright safe)
+                } else if (cb > cr && cb >= cg && cr < 8) {
+                    g_slots[i].remote_slot_hint = 0; // Player 1 Blue
+                } else if (cr > cg && cr > cb && cb < 8) {
+                    g_slots[i].remote_slot_hint = 1; // Player 2 Red
+                } else if (cg > cr && cg > cb) {
+                    g_slots[i].remote_slot_hint = 2; // Player 3 Green
+                }
+            }
 
             // Track raw setting changes from libScePad to guard against stale non-zero rumble
             // left in the GetRemoteSetting buffer when a game is closed or suspended via the PS button.
@@ -1182,8 +2111,7 @@ void vpad_poll_rumble(void) {
             }
 
             bool rumble_changed = (lg != g_slots[i].last_rumble_lg || sm != g_slots[i].last_rumble_sm);
-            bool color_changed = (g_slots[i].source == VPAD_SOURCE_BT &&
-                                 (cr != g_slots[i].last_color_r || cg != g_slots[i].last_color_g || cb != g_slots[i].last_color_b));
+            bool color_changed = (cr != g_slots[i].last_color_r || cg != g_slots[i].last_color_g || cb != g_slots[i].last_color_b);
             bool keepalive = ((lg > 0 || sm > 0) && (now - g_slots[i].last_rumble_send_us >= 100000ULL));
 
             // Stop condition (lg=0, sm=0): send immediately so vibration cuts off without latency.
@@ -1219,22 +2147,50 @@ void vpad_poll_rumble(void) {
                 g_slots[i].last_rumble_send_us = now;
 
                 if (g_slots[i].source == VPAD_SOURCE_BT) {
-                    if (g_daemon_config.dualsense_bt_mode == 1 && (g_daemon_config.enable_rumble || (lg == 0 && sm == 0) || color_changed)) {
-                        uint8_t out_lg = g_daemon_config.enable_rumble ? lg : 0;
-                        uint8_t out_sm = g_daemon_config.enable_rumble ? sm : 0;
+                    if (g_daemon_config.dualsense_bt_mode == 1 && (g_daemon_config.enable_rumble || g_vibe_override_active || (lg == 0 && sm == 0) || color_changed)) {
+                        uint8_t out_lg_bt = (g_daemon_config.enable_rumble || g_vibe_override_active) ? (g_vibe_override_active ? g_vibe_override_lg : lg) : 0;
+                        uint8_t out_sm_bt = (g_daemon_config.enable_rumble || g_vibe_override_active) ? (g_vibe_override_active ? g_vibe_override_sm : sm) : 0;
                         uint8_t color[3] = {
-                            cr > 63 ? 255 : (uint8_t)(cr * 4),
-                            cg > 63 ? 255 : (uint8_t)(cg * 4),
-                            cb > 63 ? 255 : (uint8_t)(cb * 4)
+                            (uint8_t)(cr >= 63 ? 255 : ((int)cr * 255 + 31) / 63),
+                            (uint8_t)(cg >= 63 ? 255 : ((int)cg * 255 + 31) / 63),
+                            (uint8_t)(cb >= 63 ? 255 : ((int)cb * 255 + 31) / 63)
                         };
-                        bt_driver_send_rumble_slot(i, out_lg, out_sm, color);
+                        bt_driver_send_rumble_slot(i, out_lg_bt, out_sm_bt, color);
+                        // Also mirror rumble/color to Co-Pilot controllers targeting this slot
+                        for (int cp = 0; cp < VPAD_MAX_SLOTS; cp++) {
+                            if (g_slots[cp].active && g_slots[cp].is_copilot && g_slots[cp].copilot_target_slot == i) {
+                                if (g_slots[cp].source == VPAD_SOURCE_BT) {
+                                    bt_driver_send_rumble_slot(cp, out_lg_bt, out_sm_bt, color);
+                                } else if (g_slots[cp].source == VPAD_SOURCE_USB && g_slot_rumble_cb) {
+                                    g_slot_rumble_cb(cp, out_lg_bt, out_sm_bt, color);
+                                }
+                            }
+                        }
                     }
                 } else if (g_slots[i].source == VPAD_SOURCE_USB) {
-                    if (g_daemon_config.enable_rumble || (lg == 0 && sm == 0)) {
-                        if (g_rumble_cb) {
-                            g_rumble_cb(lg, sm);
+                    if (g_daemon_config.enable_rumble || g_vibe_override_active || (lg == 0 && sm == 0) || color_changed) {
+                        uint8_t out_lg = (g_daemon_config.enable_rumble || g_vibe_override_active) ? (g_vibe_override_active ? g_vibe_override_lg : lg) : 0;
+                        uint8_t out_sm = (g_daemon_config.enable_rumble || g_vibe_override_active) ? (g_vibe_override_active ? g_vibe_override_sm : sm) : 0;
+                        uint8_t color[3] = {
+                            (uint8_t)(cr >= 63 ? 255 : ((int)cr * 255 + 31) / 63),
+                            (uint8_t)(cg >= 63 ? 255 : ((int)cg * 255 + 31) / 63),
+                            (uint8_t)(cb >= 63 ? 255 : ((int)cb * 255 + 31) / 63)
+                        };
+                        if (g_slot_rumble_cb) {
+                            g_slot_rumble_cb(i, out_lg, out_sm, color);
+                            for (int cp = 0; cp < VPAD_MAX_SLOTS; cp++) {
+                                if (g_slots[cp].active && g_slots[cp].is_copilot && g_slots[cp].copilot_target_slot == i) {
+                                    if (g_slots[cp].source == VPAD_SOURCE_BT) {
+                                        bt_driver_send_rumble_slot(cp, out_lg, out_sm, color);
+                                    } else {
+                                        g_slot_rumble_cb(cp, out_lg, out_sm, color);
+                                    }
+                                }
+                            }
+                        } else if (g_rumble_cb) {
+                            g_rumble_cb(out_lg, out_sm);
                         } else {
-                            usb_driver_send_rumble(lg, sm);
+                            usb_driver_send_rumble(out_lg, out_sm);
                         }
                     }
                 }

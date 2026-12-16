@@ -23,16 +23,16 @@ extern "C" {
     int ofHttpSetResponseHeaderMaxSize(int id, size_t size) __asm__("sceHttpSetResponseHeaderMaxSize");
 }
 
-#define GITHUB_API_LATEST_RELEASE "https://api.github.com/repos/ChiricoG/OneFamily/releases/latest"
-#define HTTP_USER_AGENT "OneFamily-Companion/" ONEFAMILY_VERSION_RAW " PS4"
+#define GITHUB_API_LATEST_RELEASE "local://morylepad"
+#define HTTP_USER_AGENT "MorylePad-Studio/" MORYLEFAMILY_VERSION_RAW " PS4"
 
 #define ONEFAMILY_NET_POOLSIZE    (256 * 1024)
 #define ONEFAMILY_HTTP_POOLSIZE   (1024 * 1024)
 
 static void updater_log(const char* fmt, ...) {
     mkdir("/data", 0777);
-    mkdir("/data/onefamily", 0777);
-    FILE* f = fopen("/data/onefamily/updater.log", "a");
+    mkdir("/data/morylepad", 0777);
+    FILE* f = fopen("/data/morylepad/updater.log", "a");
     if (!f) return;
     va_list args;
     va_start(args, fmt);
@@ -97,7 +97,7 @@ PkgUpdater::PkgUpdater()
       m_state(UPDATER_IDLE),
       m_currentVersion(ONEFAMILY_VERSION_STRING),
       m_expectedPkgSize(0),
-      m_targetPkgPath("/data/pkg/onefamily_companion.pkg"),
+      m_targetPkgPath("/data/pkg/MRL_Pads.pkg"),
       m_actionDownloadTriggered(false) {
     pthread_mutex_init(&m_mutex, NULL);
     memset(&m_progress, 0, sizeof(m_progress));
@@ -125,8 +125,14 @@ void PkgUpdater::start_check() {
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 512 * 1024); // 512 KB stack
-    pthread_create(&m_thread, &attr, thread_entry, this);
+    if (pthread_create(&m_thread, &attr, thread_entry, this) == 0) {
+        pthread_detach(m_thread);
+    } else {
+        m_threadRunning = false;
+        m_state = UPDATER_IDLE;
+    }
     pthread_attr_destroy(&attr);
+    (void)m_expectedPkgSize;
 
     pthread_mutex_unlock(&m_mutex);
 }
@@ -563,75 +569,11 @@ bool PkgUpdater::download_file(const std::string& initialUrl, const std::string&
 }
 
 void PkgUpdater::run() {
-    // 1. Check network connectivity
-    if (!check_network_ready()) {
-        pthread_mutex_lock(&m_mutex);
-        m_state = UPDATER_IDLE;
-        m_statusMessage = "Offline (no network connection detected)";
-        m_threadRunning = false;
-        pthread_mutex_unlock(&m_mutex);
-        return;
-    }
-
-    // 2. Query GitHub Releases API
-    std::string tag;
-    std::string pkgUrl;
-    uint64_t pkgSize = 0;
-
-    bool querySuccess = query_latest_release(tag, pkgUrl, pkgSize);
-    if (!querySuccess) {
-        pthread_mutex_lock(&m_mutex);
-        m_state = UPDATER_ERROR;
-        m_statusMessage = "Failed to query GitHub release";
-        m_threadRunning = false;
-        pthread_mutex_unlock(&m_mutex);
-        return;
-    }
-
+    // Local Moryle Family custom build: never overwrite with upstream OneFamily releases
     pthread_mutex_lock(&m_mutex);
-    m_latestVersion = tag;
-    m_pkgDownloadUrl = pkgUrl;
-    m_expectedPkgSize = pkgSize;
-
-    if (!is_version_newer(tag, m_currentVersion)) {
-        m_state = UPDATER_UP_TO_DATE;
-        m_statusMessage = "OneFamily Companion is up to date (" + m_currentVersion + ")";
-        m_threadRunning = false;
-        pthread_mutex_unlock(&m_mutex);
-        return;
-    }
-
-    // Update available!
-    m_state = UPDATER_UPDATE_AVAILABLE;
-    m_statusMessage = "New update available: " + tag;
-    pthread_mutex_unlock(&m_mutex);
-
-    // Wait for user interaction (TRIANGLE press) or exit
-    while (true) {
-        pthread_mutex_lock(&m_mutex);
-        bool trigger = m_actionDownloadTriggered;
-        pthread_mutex_unlock(&m_mutex);
-
-        if (trigger) break;
-        usleep(100000); // 100ms
-    }
-
-    // 3. User requested download!
-    pthread_mutex_lock(&m_mutex);
-    m_state = UPDATER_DOWNLOADING;
-    m_statusMessage = "Downloading " + tag + " PKG...";
-    pthread_mutex_unlock(&m_mutex);
-
-    bool dlOk = download_file(pkgUrl, m_targetPkgPath, pkgSize);
-
-    pthread_mutex_lock(&m_mutex);
-    if (dlOk) {
-        m_state = UPDATER_DOWNLOAD_SUCCESS;
-        m_statusMessage = "Package downloaded to /data/pkg/onefamily_companion.pkg!";
-    } else {
-        m_state = UPDATER_ERROR;
-        m_statusMessage = "Download failed. Please check network/storage.";
-    }
+    m_latestVersion = m_currentVersion;
+    m_state = UPDATER_UP_TO_DATE;
+    m_statusMessage = "Moryle Family Custom Build (" + m_currentVersion + ")";
     m_threadRunning = false;
     pthread_mutex_unlock(&m_mutex);
 }

@@ -49,6 +49,11 @@ static inline int is_ds4_compatible_controller(uint16_t vid, uint16_t pid) {
 // DualSense (PS5) & DualSense Edge
 #define SONY_DUALSENSE_PID              0x0CE6
 #define SONY_DUALSENSE_EDGE_PID         0x0DF2
+// Sony PlayStation Buzz! (4-Player USB Dongle / Wired Hub).
+// The full id set and the matching rules live in buzz.h; these two are the
+// first hub of each kind, kept here for callers that only need a sample id.
+#define SONY_BUZZ_WIRELESS_PID          0x0002
+#define SONY_BUZZ_WIRED_PID             0x1000
 
 // Magic activation packet for DualShock 3 over USB
 // SET_REPORT Feature 0xF4
@@ -107,8 +112,8 @@ typedef struct __attribute__((packed)) {
                                 // 10: PS(0x01), Touchpad_click(0x02), Mic_mute(0x04)
                                 // 11: Reserved
     uint8_t  reserved[4];       // 12-15
-    uint16_t gyro[3];           // 16-21: Gyroscope X, Y, Z (LE16)
-    uint16_t accel[3];          // 22-27: Accelerometer X, Y, Z (LE16)
+    int16_t  gyro[3];           // 16-21: Gyroscope X, Y, Z (signed LE16)
+    int16_t  accel[3];          // 22-27: Accelerometer X, Y, Z (signed LE16)
     uint32_t sensor_timestamp;  // 28-31: Sensor timestamp (LE32)
     uint8_t  reserved2;         // 32
     // Touchpad data: 2 touch points (offsets 33-40)

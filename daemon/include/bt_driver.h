@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#define BT_MAX_DEVICES 4
+#define BT_MAX_DEVICES 12
 
 #ifdef __cplusplus
 extern "C" {
@@ -58,7 +58,7 @@ void bt_driver_send_rumble(uint8_t large, uint8_t small, const uint8_t color[3])
 /**
  * Send rumble and LED feedback to the DualSense bound to a specific virtual pad slot.
  *
- * @param vpad_slot Virtual pad slot index (0..3).
+ * @param vpad_slot Virtual pad slot index (0..11).
  * @param large Large rumble motor intensity (0-255).
  * @param small Small rumble motor intensity (0-255).
  * @param color RGB lightbar color [R, G, B].
@@ -70,6 +70,17 @@ void bt_driver_send_rumble_slot(int vpad_slot, uint8_t large, uint8_t small, con
  * to all connected DualSense controllers on the fly without waiting for game rumble events.
  */
 void bt_driver_refresh_settings(void);
+
+/**
+ * Flush current Bluetooth controller telemetry and player assignments to the status file.
+ */
+void bt_driver_write_status(void);
+
+/**
+ * Check whether a controller with the given 48-bit Bluetooth MAC (little or big endian)
+ * is currently active over Bluetooth so USB charging cables do not hijack live BT links.
+ */
+bool bt_driver_has_connected_address(uint64_t mac_le, uint64_t mac_be);
 
 #ifdef __cplusplus
 }

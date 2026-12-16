@@ -1,9 +1,9 @@
 /*
- * Generic HID Controller Support for OneFamily
+ * Generic HID Controller Support for Moryle Family
  * Based on AnyPad-PS4 (Vld439 / elmonomalvad0)
  *
  * Implements standard USB HID Report Descriptor parsing, dynamic button/axis mapping,
- * override support from /data/onefamily/controllers/VVVV_PPPP.ini, composite secondary keyboard
+ * override support from /data/morylefamily/controllers/VVVV_PPPP.ini, composite secondary keyboard
  * detachment, and force feedback (rumble).
  */
 
@@ -32,8 +32,8 @@ enum {
 #define MAX_BUTTONS 32
 #define MAX_REPORT_BITS (512 * 8)
 #define MAX_RUMBLE_TEMPLATE 16
-#define CONTROLLERS_DIR      "/data/onefamily/controllers"
-#define CONTROLLERS_DIR_USER "/user/data/onefamily/controllers"
+#define CONTROLLERS_DIR      "/data/morylepad/controllers"
+#define CONTROLLERS_DIR_USER "/user/data/morylepad/controllers"
 
 enum {
     RUMBLE_TOKEN_CONST = 0,
@@ -178,7 +178,7 @@ static int parse_descriptor(GenericHidContext *g, const uint8_t *d, int n) {
             case 0: gl.page = (uint16_t)val; break;
             case 1: gl.lmin = val; break;
             case 2:
-                gl.lmax = gl.lmin >= 0 ? (int32_t)item_value(v, size, 0) : val;
+                gl.lmax = item_value(v, size, gl.lmin < 0 ? 1 : 0);
                 break;
             case 7: gl.size = (uint32_t)val; break;
             case 8: gl.rid = (uint8_t)val; g->has_ids = 1; break;
@@ -342,7 +342,7 @@ static int parse_ini_line(GenericHidContext *g, char *line) {
     if (*line == '[') return 1;
 
     // Check for legacy "invert <role>"
-    if (strncmp(line, "invert ", 7) == 0) {
+    if (strncasecmp(line, "invert ", 7) == 0) {
         char *val = trim(line + 7);
         for (size_t i = 0; i < ROLE_N; i++) {
             if (iequals(val, k_roles[i])) { g->invert[i] = 1; return 1; }
@@ -369,9 +369,9 @@ static int parse_ini_line(GenericHidContext *g, char *line) {
     val = trim(val);
     if (!*val) return 1;
 
-    // 1. buttonN = target
+    // 1. buttonN = target (case-insensitive)
     unsigned n = 0;
-    if (sscanf(key, "button%u", &n) == 1 && n >= 1 && n <= MAX_BUTTONS) {
+    if ((strncasecmp(key, "button", 6) == 0) && sscanf(key + 6, "%u", &n) == 1 && n >= 1 && n <= MAX_BUTTONS) {
         for (size_t i = 0; i < sizeof k_buttons / sizeof k_buttons[0]; i++) {
             if (iequals(val, k_buttons[i].name)) {
                 g->button_map[n - 1] = k_buttons[i].bit;
@@ -733,23 +733,19 @@ int generic_hid_setup(libusb_device_handle* h, uint16_t vid, uint16_t pid, uint8
         s_ctx.is_gamepad = 1;
     }
 
-    static uint8_t report_desc[256];
+    static uint8_t report_desc[1024];
     int desc_len = 0;
-    bool is_legacy_hid = (vid == 0x2563 || vid == 0x20BC);
+    bool is_legacy_hid = (vid == 0x2563 || vid == 0x20BC ||
+                          (vid == 0x046D && (pid == 0xC211 || pid == 0xC216 || pid == 0xC218 || pid == 0xC219)));
 
-    // Only query report descriptor for unmapped controllers that are not legacy/fragile chipsets
-    if (ctrl_transfer && !has_builtin && !is_legacy_hid) {
+    // Query HID Report Descriptor for all non-legacy/fragile chipsets (including modern built-in controllers)
+    if (ctrl_transfer && !is_legacy_hid) {
         // GET_DESCRIPTOR: type 0x22 (HID Report Descriptor), bmRequestType 0x81 (Standard, In, Interface)
         desc_len = ctrl_transfer(h, 0x81, 0x06, 0x2200, (uint16_t)iface, report_desc, sizeof(report_desc), 500);
         if (desc_len <= 0) {
             // Fallback: bmRequestType 0x80 (Standard, In, Device), wIndex = 0
             desc_len = ctrl_transfer(h, 0x80, 0x06, 0x2200, 0, report_desc, sizeof(report_desc), 500);
         }
-        // Universal HID Wake-up: Send SET_IDLE (bmRequestType: 0x21, bRequest: 0x0A, wValue: 0, wIndex: iface)
-        // Many microcontroller pads/dongles stay in low-power idle until a SET_IDLE arrives.
-        // Skip SET_IDLE for ShanWan, Betop and Logitech (0x2563, 0x20BC, 0x046D):
-        // Logitech RumblePad 2 / Cordless / Dual Action suffer from the LG_NOGET hardware quirk
-        // where control requests stall the USB pipe and silence the interrupt endpoint.
         if (vid != 0x046D) {
             ctrl_transfer(h, 0x21, 0x0A, 0x0000, (uint16_t)iface, NULL, 0, 100);
         }
@@ -758,6 +754,10 @@ int generic_hid_setup(libusb_device_handle* h, uint16_t vid, uint16_t pid, uint8
     if (desc_len > 0) {
         if (!parse_descriptor(&s_ctx, report_desc, desc_len)) {
             daemon_log(LOG_LEVEL_WARN, "Generic HID (0x%04X:0x%04X): malformed report descriptor (%d bytes)", vid, pid, desc_len);
+            memset(&s_ctx.axis, 0, sizeof(s_ctx.axis));
+            memset(&s_ctx.button, 0, sizeof(s_ctx.button));
+            s_ctx.nbuttons = 0;
+            s_ctx.has_ids = 0;
         } else {
             daemon_log(LOG_LEVEL_INFO, "Generic HID (0x%04X:0x%04X): parsed %d buttons, axes: X=%d Y=%d Z=%d RX=%d RY=%d RZ=%d HAT=%d",
                        vid, pid, s_ctx.nbuttons,
@@ -892,7 +892,7 @@ int generic_hid_parse_report(const uint8_t* rx, int len, OrbisPadData* out, cons
         // ShanWan and Betop hardware chipsets prepend Report ID (typically 0x01) on standard gamepad reports.
         // Never dynamically condition off on stick axes (e.g. rx[1]), as horizontal stick movements
         // take rx[1] towards 0 or 255 which would incorrectly toggle the report offset.
-        int off = (len >= 7 && rx[0] <= 4) ? 1 : 0;
+        int off = (len >= 7 && rx[0] >= 1 && rx[0] <= 4) ? 1 : 0;
         s_state.lx = rx[off + 0];
         s_state.ly = rx[off + 1];
         s_state.rx = rx[off + 2];
@@ -998,7 +998,7 @@ int generic_hid_parse_report(const uint8_t* rx, int len, OrbisPadData* out, cons
     // If report was not parsed via descriptor fields (e.g. descriptor read failed)
     if (!used && !s_configured && len >= 5) {
         int off = 0;
-        if (rx[0] <= 4 && len >= 6 && rx[1] >= 80 && rx[1] <= 180) {
+        if (rx[0] >= 1 && rx[0] <= 4 && len >= 7 && rx[1] >= 80 && rx[1] <= 180) {
             off = 1; // rx[0] is Report ID
         }
         s_state.lx = rx[off + 0];
@@ -1030,8 +1030,9 @@ int generic_hid_parse_report(const uint8_t* rx, int len, OrbisPadData* out, cons
 
     if (!used) return 0;
 
-    if (trig[0]) { mask |= DS4_BUTTON_L2; if (s_state.l2 > 0x20) b |= DS4_BUTTON_L2; }
-    if (trig[1]) { mask |= DS4_BUTTON_R2; if (s_state.r2 > 0x20) b |= DS4_BUTTON_R2; }
+    uint8_t trig_thresh = cfg ? cfg->trigger_threshold : 30;
+    if (trig[0]) { mask |= DS4_BUTTON_L2; if (s_state.l2 > trig_thresh) b |= DS4_BUTTON_L2; }
+    if (trig[1]) { mask |= DS4_BUTTON_R2; if (s_state.r2 > trig_thresh) b |= DS4_BUTTON_R2; }
 
     s_state.buttons = (s_state.buttons & ~mask) | b;
     if (s_ctx.role[ROLE_L2] == AX_NONE && (mask & DS4_BUTTON_L2)) s_state.l2 = (b & DS4_BUTTON_L2) ? 255 : 0;

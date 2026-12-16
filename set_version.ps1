@@ -7,7 +7,14 @@ param (
 )
 
 $PROJECT = $PSScriptRoot
-$PYTHON = "C:/Users/Gianmarco/AppData/Local/Python/bin/python.exe"
+$pyCmd = Get-Command python -ErrorAction SilentlyContinue
+if ($pyCmd) {
+    $PYTHON = $pyCmd.Source
+} elseif (Test-Path "C:/Python311/python.exe") {
+    $PYTHON = "C:/Python311/python.exe"
+} else {
+    $PYTHON = "python3"
+}
 $PROPS_PATH = "$PROJECT/version.properties"
 $README_PATH = "$PROJECT/README.md"
 

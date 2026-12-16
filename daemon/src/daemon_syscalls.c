@@ -119,7 +119,7 @@ int daemon_sys_load_prx(const char *name, int *out_handle) {
         if (out_handle) *out_handle = h;
         return 0;
     }
-    return (int)ret;
+    return (ret < 0) ? (int)ret : -1;
 }
 
 int daemon_sys_dlsym(int handle, const char *symbol, void **out_addr) {
@@ -129,7 +129,7 @@ int daemon_sys_dlsym(int handle, const char *symbol, void **out_addr) {
         if (out_addr) *out_addr = addr;
         return 0;
     }
-    return (int)ret;
+    return (ret < 0) ? (int)ret : -1;
 }
 
 // -------------------------------------------------------------
@@ -180,9 +180,10 @@ void daemon_kernel_init(void) {
     // 2. Fallback: query loaded module list via syscall 592
     if (!p_send_notif || !p_pthread_create) {
         int handles[64];
-        int count = 0;
-        if (daemon_syscall(592, handles, 64, &count) == 0 && count > 0) {
-            for (int i = 0; i < count; i++) {
+        size_t count = 0;
+        if (daemon_syscall(592, handles, (size_t)64, &count) == 0 && count > 0) {
+            if (count > 64) count = 64;
+            for (size_t i = 0; i < count; i++) {
                 if (!p_send_notif) {
                     daemon_sys_dlsym(handles[i], "sceKernelSendNotificationRequest", (void**)&p_send_notif);
                 }
@@ -215,6 +216,29 @@ int daemon_kernel_notify(const char *message) {
     req.type = 0; // NotificationRequest
     req.targetId = -1;
     strncpy(req.message, message, sizeof(req.message) - 1);
+
+    return p_send_notif(0, &req, sizeof(req), 0);
+}
+
+/*
+ * Same toast with a picture. icon_uri is handed to the shell as-is through
+ * useIconImageUri/iconUri -- built-in textures are "cxml://psnotification/...",
+ * and MRL Pads passes its own PNGs from /data/morylepad/icons. Whether the shell
+ * draws a file there is not documented anywhere we could find, so the daemon
+ * only does it while notification_icons is on (morylepad.ini).
+ */
+int daemon_kernel_notify_icon(const char *message, const char *icon_uri) {
+    daemon_kernel_init();
+    if (!p_send_notif || !message) return -1;
+    if (!icon_uri || !icon_uri[0]) return daemon_kernel_notify(message);
+
+    KernelNotificationRequest req;
+    memset(&req, 0, sizeof(req));
+    req.type = 0; // NotificationRequest
+    req.targetId = -1;
+    req.useIconImageUri = 1;
+    strncpy(req.message, message, sizeof(req.message) - 1);
+    strncpy(req.iconUri, icon_uri, sizeof(req.iconUri) - 1);
 
     return p_send_notif(0, &req, sizeof(req), 0);
 }

@@ -91,11 +91,11 @@ if __name__ == '__main__':
         "APP_VER": sfo_ver,
         "ATTRIBUTE": 0,
         "CATEGORY": "gd",
-        "CONTENT_ID": "UP9000-XBOX00001_00-XBOXCONFIGURATOR",
+        "CONTENT_ID": "UP9000-MRYL00001_00-MORYLEFAMILYAPP0",
         "DOWNLOAD_DATA_SIZE": 0,
         "SYSTEM_VER": 0,
-        "TITLE": "OneFamily Companion",
-        "TITLE_ID": "XBOX00001",
+        "TITLE": "MRL Pad's",
+        "TITLE_ID": "MRYL00001",
         "VERSION": sfo_ver
     }
 

@@ -5,6 +5,7 @@
 
 #include "controller_detect.h"
 #include "ps_controllers.h"
+#include "buzz.h"
 #include "switch_controller.h"
 #include "stadia.h"
 #include "generic_hid.h"
@@ -453,6 +454,80 @@ static int detect_ds3_endpoints(libusb_device* dev, DetectedController* out) {
     return found;
 }
 
+static int detect_buzz_endpoints(libusb_device* dev, DetectedController* out) {
+    if (!dev || !out) return 0;
+
+    struct libusb_config_descriptor* cfg = NULL;
+    if (usbd_get_active_config_descriptor(dev, &cfg) != 0 || !cfg) {
+        return 0;
+    }
+
+    int found = 0;
+    for (int i = 0; i < cfg->bNumInterfaces && !found; i++) {
+        const struct libusb_interface* intf = &cfg->interface[i];
+        for (int a = 0; a < intf->num_altsetting && !found; a++) {
+            const struct libusb_interface_descriptor* alt = &intf->altsetting[a];
+            if (alt->bInterfaceClass != USB_CLASS_HID) continue;
+
+            uint8_t ep_in = 0;
+            uint8_t ep_out = 0;
+            uint8_t interval = 10;
+            uint16_t max_pkt = 8;
+            for (int k = 0; k < alt->bNumEndpoints; k++) {
+                const struct libusb_endpoint_descriptor* ep = &alt->endpoint[k];
+                if ((ep->bmAttributes & EP_XFER_MASK) == EP_XFER_INTERRUPT) {
+                    if (ep->bEndpointAddress & EP_DIR_IN) {
+                        if (ep_in == 0) {
+                            ep_in = ep->bEndpointAddress;
+                            interval = ep->bInterval ? ep->bInterval : 10;
+                            max_pkt = ep->wMaxPacketSize ? ep->wMaxPacketSize : 8;
+                        }
+                    } else {
+                        if (ep_out == 0) ep_out = ep->bEndpointAddress;
+                    }
+                }
+            }
+
+            if (ep_in != 0) {
+                out->type           = CONTROLLER_BUZZ;
+                out->interface_num  = alt->bInterfaceNumber;
+                out->alt_setting    = alt->bAlternateSetting;
+                out->ep_in          = ep_in;
+                out->ep_out         = ep_out;
+                out->bInterval      = interval;
+                out->wMaxPacketSize = max_pkt;
+                found = 1;
+            }
+        }
+    }
+
+    usbd_free_config_descriptor(cfg);
+    return found;
+}
+
+/*
+ * Fill out a Buzz! claim. Falls back to interface 0 / EP 0x81 when the
+ * descriptor cannot be parsed, which is what the hubs use in practice.
+ */
+static void claim_buzz(libusb_device* dev, const struct libusb_device_descriptor* desc,
+                       DetectedController* out) {
+    out->type = CONTROLLER_BUZZ;
+    out->vid = desc->idVendor;
+    out->pid = desc->idProduct;
+    out->kbd_interface_num = 0xFF;
+    if (!detect_buzz_endpoints(dev, out)) {
+        out->interface_num = 0;
+        out->ep_in = 0x81;
+        out->ep_out = 0;
+        out->bInterval = 10;
+        out->wMaxPacketSize = 8;
+    }
+    daemon_log(LOG_LEVEL_INFO, "Sony Buzz! 4-Player hub %d detected (VID=0x%04X PID=0x%04X, IF=%d, EP_IN=0x%02X, %d-byte reports)",
+               buzz_hub_index(desc->idVendor, desc->idProduct) + 1,
+               desc->idVendor, desc->idProduct, out->interface_num, out->ep_in,
+               (int)out->wMaxPacketSize);
+}
+
 int controller_identify(libusb_device* dev, const struct libusb_device_descriptor* desc, DetectedController* out) {
     if (!dev || !desc || !out) return 0;
     memset(out, 0, sizeof(*out));
@@ -507,15 +582,38 @@ int controller_identify(libusb_device* dev, const struct libusb_device_descripto
                 out->ep_out = 0x03;
             }
             return 1;
+        } else if (buzz_is_sony_vid_pid(desc->idVendor, desc->idProduct)) {
+            claim_buzz(dev, desc, out);
+            return 1;
         }
         // Non-controller Sony peripherals (PlayStation VR Processor Unit 0x09AF/0x09B0,
         // PS Move, Wireless Headset dongles, etc.) must never be hijacked by generic HID detection.
         // Leave them completely untouched for native Orbis OS drivers!
         if (should_log_vid_pid_once(desc->idVendor, desc->idProduct)) {
-            daemon_log(LOG_LEVEL_INFO, "Skipping non-controller Sony peripheral (VID:0x%04X PID:0x%04X) for Orbis OS",
+            daemon_log(LOG_LEVEL_INFO, "Skipping non-controller Sony peripheral (VID:0x%04X PID:0x%04X) for Orbis OS "
+                                       "-- if this is a Buzz! hub, add its product id to buzz.h",
                        desc->idVendor, desc->idProduct);
         }
         return 0;
+    }
+
+    // 1b. Buzz! hubs that do not carry Sony's vendor id. The PS2 driver matches
+    // these on product id alone, so this does too, but only when the device
+    // really looks like a hub: a HID interface with a short interrupt IN
+    // endpoint. Checked before the XInput and generic HID paths below, which
+    // would otherwise claim it as a single ordinary pad.
+    if (buzz_is_third_party_pid(desc->idVendor, desc->idProduct)) {
+        DetectedController probe;
+        memset(&probe, 0, sizeof(probe));
+        probe.kbd_interface_num = 0xFF;
+        if (detect_buzz_endpoints(dev, &probe) && probe.wMaxPacketSize <= 8) {
+            claim_buzz(dev, desc, out);
+            return 1;
+        }
+        if (should_log_vid_pid_once(desc->idVendor, desc->idProduct)) {
+            daemon_log(LOG_LEVEL_INFO, "Device VID:0x%04X PID:0x%04X has a Buzz! product id but no short HID interrupt endpoint -- not claiming as Buzz!",
+                       desc->idVendor, desc->idProduct);
+        }
     }
 
     // 2. Microsoft Xbox 360 & Xbox One / Series / PDP Victrix
@@ -536,27 +634,27 @@ int controller_identify(libusb_device* dev, const struct libusb_device_descripto
                 if (out->bInterval == 0) out->bInterval = 4;
                 return 1;
             } else if (is_xone_pid(desc->idProduct)) {
-                out->type = CONTROLLER_XBOXONE;
-                out->vid = desc->idVendor;
-                out->pid = desc->idProduct;
                 if (!controller_detect_by_descriptor(dev, out)) {
                     out->interface_num = 0;
                     out->alt_setting = 1; // Explicitly activate alternate setting 1 for GIP interrupt endpoints!
                     out->ep_in = 0x82;
                     out->ep_out = 0x02;
                 }
+                out->type = CONTROLLER_XBOXONE;
+                out->vid = desc->idVendor;
+                out->pid = desc->idProduct;
                 return 1;
             }
         } else if (desc->idVendor == PDP_VID && desc->idProduct == VICTRIX_PRO_BFG_XBOX_PID) {
-            out->type = CONTROLLER_XBOXONE;
-            out->vid = desc->idVendor;
-            out->pid = desc->idProduct;
             if (!controller_detect_by_descriptor(dev, out)) {
                 out->interface_num = 0;
                 out->alt_setting = 1;
                 out->ep_in = 0x82;
                 out->ep_out = 0x02;
             }
+            out->type = CONTROLLER_XBOXONE;
+            out->vid = desc->idVendor;
+            out->pid = desc->idProduct;
             return 1;
         }
 

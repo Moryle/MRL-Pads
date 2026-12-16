@@ -1,6 +1,29 @@
-# Changelog - OneFamily
+# Changelog - MRL Pad's
 
-All notable changes to the OneFamily project are documented in this file.
+All notable changes are documented in this file. MRL Pad's is built on
+OneFamily; entries before v1.4.0 are from OneFamily.
+
+## [v1.4.0] - MRL Pad's
+
+### Buzz! controllers
+- **Each buzzer is its own handset:** pressing any buzzer opens its pad, in any order; buzzers without batteries stay out. A quick press during the console's 1.5 s settle time is remembered instead of lost.
+- **No profile picker for buzzers:** buzzers join the signed-in profile alongside your controller instead of taking it over, so unplugging the hub no longer leaves the home screen unresponsive.
+- **`/data/morylepad/buzz.state`:** per-buzzer colour bits for PS2 Buzz! games in the PS4's PS2 emulator, rewritten on every change and every 250 ms (format in the README).
+
+### Companion app
+- **Buzz! tester:** four buzzers drawn like the real handsets; pressed keys glow and the Player pill lights up. On the Controllers screen (Buzz! row) and in Tester (L2).
+- **Controllers list:** one row per Buzz! hub, sorted by player, honest power labels, scroll hint, low-battery warning in the header.
+- **Fixed:** the app never listed daemon controllers on the PS4 -- its status-file freshness check read the file time through a mismatched `struct stat` layout. It now watches a heartbeat counter in the status file.
+- **Fixed:** controllers on a profile that signed in out of colour order were shown as an extra "DualShock 4"; pads are now matched by profile name.
+- **Fixed:** Buzz! button labels now match what the daemon sends.
+
+### Notifications
+- Connect/disconnect pop-ups carry a picture of the controller (Buzz!, PS5, PS4, Xbox, Switch). Turn off with `notification_icons = 0`.
+
+### Project
+- Build scripts no longer contain one machine's paths (`OO_PS4_TOOLCHAIN` / `LLVM_BIN`, defaulting to `%USERPROFILE%\.tools`).
+
+---
 
 ## [v1.2.4-beta1] - Pre-release (2026-11-14)
 

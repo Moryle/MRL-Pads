@@ -44,6 +44,7 @@ static inline uint8_t convert_stick_value(int16_t xbox_val) {
  */
 uint8_t translator_apply_deadzone(uint8_t value, uint8_t deadzone) {
     if (deadzone == 0) return value;
+    if (deadzone >= 127) return 128;
 
     int16_t centered = (int16_t)value - 128;
     int16_t abs_centered = (centered < 0) ? -centered : centered;
@@ -53,13 +54,11 @@ uint8_t translator_apply_deadzone(uint8_t value, uint8_t deadzone) {
     }
 
     int16_t range = 127 - deadzone;
-    int16_t scaled = ((abs_centered - deadzone) * 127) / range;
-
-    if (centered < 0) {
-        return (uint8_t)(128 - scaled);
-    } else {
-        return (uint8_t)(128 + scaled);
-    }
+    int32_t scaled = ((int32_t)(abs_centered - deadzone) * (centered < 0 ? 128 : 127)) / range;
+    int32_t res = (centered < 0) ? (128 - scaled) : (128 + scaled);
+    if (res < 0) res = 0;
+    if (res > 255) res = 255;
+    return (uint8_t)res;
 }
 
 /*
@@ -541,7 +540,14 @@ void translator_convert_switch(const SwitchInputOnlyReport* sw, OrbisPadData* ds
 
     // Menu buttons (byte 1)
     if (sw->buttons1 & SWITCH_BTN_PLUS)  ds4_buttons |= DS4_BUTTON_OPTIONS;
-    if (sw->buttons1 & SWITCH_BTN_MINUS) ds4_buttons |= DS4_BUTTON_SHARE;
+    if (sw->buttons1 & SWITCH_BTN_MINUS) {
+        ds4_buttons |= (g_config.back_button_action == CONFIG_BACK_TOUCHPAD) ? DS4_BUTTON_TOUCHPAD : DS4_BUTTON_SHARE;
+    }
+
+    // Capture button (byte 1: 0x20) -> Touchpad Click
+    if (sw->buttons1 & SWITCH_BTN_CAPTURE) {
+        ds4_buttons |= DS4_BUTTON_TOUCHPAD;
+    }
 
     // Home button action
     if (sw->buttons1 & SWITCH_BTN_HOME) {
@@ -549,6 +555,8 @@ void translator_convert_switch(const SwitchInputOnlyReport* sw, OrbisPadData* ds
             ds4_buttons |= DS4_BUTTON_TOUCHPAD;
         } else if (g_config.guide_action == CONFIG_GUIDE_SHARE) {
             ds4_buttons |= DS4_BUTTON_SHARE;
+        } else {
+            ds4_buttons |= DS4_BUTTON_PS;
         }
     }
 
@@ -753,7 +761,9 @@ void translator_convert_switch_pro(const SwitchFullReport* sw, OrbisPadData* ds4
 
     // Menu buttons (btn_shared: 0x02=Plus, 0x01=Minus)
     if (sw->btn_shared & 0x02) ds4_buttons |= DS4_BUTTON_OPTIONS;
-    if (sw->btn_shared & 0x01) ds4_buttons |= DS4_BUTTON_SHARE;
+    if (sw->btn_shared & 0x01) {
+        ds4_buttons |= (g_config.back_button_action == CONFIG_BACK_TOUCHPAD) ? DS4_BUTTON_TOUCHPAD : DS4_BUTTON_SHARE;
+    }
 
     // Capture button (btn_shared: 0x20) -> Touchpad Click (Map/Inventory in games)
     if (sw->btn_shared & 0x20) {
@@ -945,7 +955,9 @@ void translator_convert_ds3(const DS3Report* ds3, OrbisPadData* ds4, const Trans
 
     // Start / Select (buttons1: Select=0x01, Start=0x08)
     if (ds3->buttons1 & 0x08) ds4_buttons |= DS4_BUTTON_OPTIONS;
-    if (ds3->buttons1 & 0x01) ds4_buttons |= DS4_BUTTON_SHARE;
+    if (ds3->buttons1 & 0x01) {
+        ds4_buttons |= (g_config.back_button_action == CONFIG_BACK_TOUCHPAD) ? DS4_BUTTON_TOUCHPAD : DS4_BUTTON_SHARE;
+    }
 
     // D-Pad (buttons1: Up=0x10, Right=0x20, Down=0x40, Left=0x80)
     if (ds3->buttons1 & 0x10) ds4_buttons |= DS4_BUTTON_DPAD_UP;
@@ -1201,7 +1213,9 @@ void translator_convert_stadia(const StadiaInputReport* stadia, OrbisPadData* ds
     // Menu (three lines / Start): buttons_main bit 5 (0x20) -> OPTIONS
     // Options (three dots / Select): buttons_main bit 6 (0x40) -> SHARE
     if (stadia->buttons_main & 0x20) ds4_buttons |= DS4_BUTTON_OPTIONS;
-    if (stadia->buttons_main & 0x40) ds4_buttons |= DS4_BUTTON_SHARE;
+    if (stadia->buttons_main & 0x40) {
+        ds4_buttons |= (g_config.back_button_action == CONFIG_BACK_TOUCHPAD) ? DS4_BUTTON_TOUCHPAD : DS4_BUTTON_SHARE;
+    }
 
     // Stadia logo button: buttons_main bit 4 (0x10) -> Guide button handling
     if (stadia->buttons_main & 0x10) {

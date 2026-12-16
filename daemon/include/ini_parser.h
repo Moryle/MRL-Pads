@@ -1,5 +1,5 @@
 /*
- * OneFamily Plugin & Daemon for PS4 (GoldHEN)
+ * MorylePad Daemon for PS4 (GoldHEN)
  * Configuration structures and INI loader
  */
 
@@ -9,6 +9,10 @@
 #include <stdint.h>
 
 // Configuration file paths on PS4 (/data with /user/data fallback for FW 5.05)
+#define MORYLEPAD_CONFIG_PATH               "/data/morylepad/morylepad.ini"
+#define MORYLEPAD_CONFIG_PATH_USER          "/user/data/morylepad/morylepad.ini"
+#define MORYLEFAMILY_CONFIG_PATH            "/data/morylefamily/morylefamily.ini"
+#define MORYLEFAMILY_CONFIG_PATH_USER       "/user/data/morylefamily/morylefamily.ini"
 #define ONEFAMILY_CONFIG_PATH               "/data/onefamily/onefamily.ini"
 #define ONEFAMILY_CONFIG_PATH_USER          "/user/data/onefamily/onefamily.ini"
 #define ONEFAMILY_LEGACY_CONFIG_PATH        "/data/GoldHEN/onefamily.ini"
@@ -55,10 +59,14 @@ typedef struct {
     ConfigGuideAction   guide_action;
     ConfigBackAction    back_button_action;
     int                 enable_notifications;   // 1 = enabled (default), 0 = disabled
+    int                 notification_icons;     // 1 = controller pictures on notifications (default), 0 = plain
     int                 enable_mode_combo;      // 1 = enabled (default), 0 = disabled
     int                 enable_rumble;          // 1 = enabled (default), 0 = disabled
     int                 enable_homebrew;        // 1 = enabled (default), 0 = disabled (retail games only)
     int                 disable_speaker;        // 0 = enabled (default), 1 = mute DS4 USB speaker (Issue #109)
+    int                 quick_menu_battery;     // 1 = show live PS5 battery toast when holding PS button (Quick Menu)
+    int                 overflow_mode;          // 0=Strict 4 Slots, 1=Auto Co-Pilot Share P1-P4 (default), 2=Replace Idle Slot
+    int                 audio_probe;            // 1 = run the one-shot sceAudioOut port probe at first user bind (diagnostic, default 0)
 
     // [Deadzone]
     uint8_t             stick_deadzone;         // 0-127 (default: 15 ~12%)
@@ -70,15 +78,26 @@ typedef struct {
     int                 touchpad_combo_modifier;// 0=Share (Deferred), 1=L3, 2=Disabled
 
     // [DualSense]
-    int                 dualsense_bt_mode;        // 0=Safe Mode (Report 0x01, 10 bytes), 1=Extended Mode (Report 0x31, 78 bytes)
-    int                 dualsense_lightbar_mode;  // 0=Game Sync, 1=Static Color, 2=Battery, 3=Off
-    int                 dualsense_lightbar_color; // 0..5 (Blue, Red, Green, Purple, Cyan, White)
-    int                 dualsense_brightness;     // 0=High, 1=Medium, 2=Low
-    int                 dualsense_trigger_mode;   // 0=Standard/Off, 1=Hair Trigger, 2=Resistance, 3=Vibration, 4=End-Stop Resistance
-    int                 dualsense_trigger_target; // 0=Both (L2+R2), 1=R2 Only, 2=L2 Only
-    int                 dualsense_player_leds;    // 0=Player Slot, 1=All On, 2=Off
-    int                 dualsense_mute_action;    // 0=Default, 1=Touchpad Click
-    int                 dualsense_speaker_volume; // 0..100 (Default: 80)
+    int                 dualsense_bt_mode;              // 0=Safe Mode (Report 0x01, 10 bytes), 1=Extended Mode (Report 0x31, 78 bytes)
+    int                 dualsense_usb_mode;             // 0=Charging Only, 1=Auto Overflow 4+ (default), 2=Always Wired
+    int                 dualsense_lightbar_mode;        // 0=Game Sync, 1=Custom Color, 2=Rainbow Cycle, 3=Breathing Pulse, 4=Color Shift, 5=Battery Level, 6=Trigger Reactive, 7=Police Strobe, 8=Off
+    int                 dualsense_lightbar_color;       // 0..9 color presets (sets/tracks Custom RGB)
+    int                 dualsense_custom_r;             // 0..255 primary red channel
+    int                 dualsense_custom_g;             // 0..255 primary green channel
+    int                 dualsense_custom_b;             // 0..255 primary blue channel
+    int                 dualsense_secondary_color;      // 0..9 secondary/accent color preset
+    int                 dualsense_lightbar_brightness;  // 5..100 LED brightness (%)
+    int                 dualsense_fx_speed;             // 1..10 animation speed
+    int                 dualsense_rainbow_speed;        // Legacy 0..2 speed
+    int                 dualsense_edge_slot;            // 0=Auto (4x DualSense), 1=Reserve Edge Slot (3x + 1 Edge)
+    int                 dualsense_brightness;           // 0=Auto/High, 1=Medium, 2=Low (Player LEDs)
+    int                 dualsense_trigger_mode;         // 0=Standard/Off, 1=Hair Trigger, 2=Resistance, 3=Vibration, 4=End-Stop Resistance
+    int                 dualsense_trigger_target;       // 0=Both (L2+R2), 1=R2 Only, 2=L2 Only
+    int                 dualsense_player_leds;          // 0=Player Slot, 1=All On, 2=Off
+    int                 dualsense_mute_action;          // 0=Default, 1=Touchpad Click
+    int                 dualsense_speaker_volume;       // 0..100 (Default: 80)
+    int                 dualsense_per_controller_color; // 1=Distinct P1..P4 colors (Blue/Red/Green/Purple), 0=Uniform
+    int                 dualsense_lightbar_schema;      // Internal schema marker (2 = Color Studio)
 } PluginConfig;
 
 // Global configuration instance

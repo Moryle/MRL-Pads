@@ -47,16 +47,92 @@ const std::vector<std::string> ConfigManager::COMBO_MODIFIER_OPTIONS = {
     "Share (Deferred)", "L3 Click", "Disabled"
 };
 
+const std::vector<std::string> ConfigManager::OVERFLOW_MODE_OPTIONS = {
+    "Strict (Max 4)", "Co-Pilot (Share P1-P4)", "Takeover Idle"
+};
+
+const uint8_t ConfigManager::DS_PRESET_RGB[10][3] = {
+    {   0, 112, 209 }, // 0: PlayStation Blue
+    { 255,  25,  25 }, // 1: Crimson Red
+    {   0, 225,  45 }, // 2: Emerald Green
+    { 165,  25, 255 }, // 3: Royal Purple
+    {   0, 235, 255 }, // 4: Neon Cyan
+    { 255, 255, 255 }, // 5: Crisp White
+    { 255, 115,   0 }, // 6: Blaze Orange
+    { 255,  25, 150 }, // 7: Magenta Pink
+    { 255, 205,   0 }, // 8: Solar Gold
+    {   0, 255, 145 }  // 9: Aqua Mint
+};
+
+void ConfigManager::rgbToHsv(int r, int g, int b, int& outH, int& outS, int& outV) {
+    if (r < 0) r = 0; if (r > 255) r = 255;
+    if (g < 0) g = 0; if (g > 255) g = 255;
+    if (b < 0) b = 0; if (b > 255) b = 255;
+    int mx = r; if (g > mx) mx = g; if (b > mx) mx = b;
+    int mn = r; if (g < mn) mn = g; if (b < mn) mn = b;
+    int diff = mx - mn;
+    outV = (mx * 100) / 255;
+    outS = (mx == 0) ? 0 : (diff * 100) / mx;
+    if (diff == 0) {
+        outH = 0;
+        return;
+    }
+    int h = 0;
+    if (mx == r)      h = (60 * (g - b)) / diff + (g < b ? 360 : 0);
+    else if (mx == g) h = (60 * (b - r)) / diff + 120;
+    else              h = (60 * (r - g)) / diff + 240;
+    outH = ((h % 360) + 360) % 360;
+}
+
+void ConfigManager::hsvToRgb(int h, int s, int v, int& outR, int& outG, int& outB) {
+    h = ((h % 360) + 360) % 360;
+    if (s < 0) s = 0; if (s > 100) s = 100;
+    if (v < 0) v = 0; if (v > 100) v = 100;
+    int maxc = (v * 255) / 100;
+    int minc = (maxc * (100 - s)) / 100;
+    int span = maxc - minc;
+    int sector = h / 60;
+    int rem = h % 60;
+    int up = minc + (span * rem) / 60;
+    int dn = maxc - (span * rem) / 60;
+    switch (sector) {
+        case 0: outR = maxc; outG = up;   outB = minc; break;
+        case 1: outR = dn;   outG = maxc; outB = minc; break;
+        case 2: outR = minc; outG = maxc; outB = up;   break;
+        case 3: outR = minc; outG = dn;   outB = maxc; break;
+        case 4: outR = up;   outG = minc; outB = maxc; break;
+        default:outR = maxc; outG = minc; outB = dn;   break;
+    }
+}
+
 const std::vector<std::string> ConfigManager::DS_BT_MODE_OPTIONS = {
     "Safe Mode (10-Byte)", "Extended (78-Byte)"
 };
 
+const std::vector<std::string> ConfigManager::DS_USB_MODE_OPTIONS = {
+    "Charging Only", "Auto Overflow (4+)", "Always Wired"
+};
+
 const std::vector<std::string> ConfigManager::DS_LIGHTBAR_OPTIONS = {
-    "Game Sync", "Static Color", "Battery Status", "Off"
+    "Game Sync (Dynamic)", "Custom Color", "Rainbow Cycle", "Breathing Pulse",
+    "Color Shift (Dual)", "Battery Meter", "Trigger Reactive", "Police Strobe", "Stealth Off"
 };
 
 const std::vector<std::string> ConfigManager::DS_COLOR_OPTIONS = {
-    "PlayStation Blue", "Red", "Green", "Purple", "Cyan", "White"
+    "PS Blue", "Crimson Red", "Emerald", "Purple", "Neon Cyan",
+    "White", "Orange", "Magenta", "Gold", "Mint"
+};
+
+const std::vector<std::string> ConfigManager::DS_MULTI_COLOR_OPTIONS = {
+    "Match All Pads", "Distinct P1-P12 (Blue/Red/Green/Purple)"
+};
+
+const std::vector<std::string> ConfigManager::DS_RAINBOW_SPEED_OPTIONS = {
+    "Slow", "Normal", "Fast"
+};
+
+const std::vector<std::string> ConfigManager::DS_EDGE_SLOT_OPTIONS = {
+    "Standard (Auto Slots)", "Reserve Edge Slots"
 };
 
 const std::vector<std::string> ConfigManager::DS_BRIGHTNESS_OPTIONS = {
@@ -100,10 +176,20 @@ static std::string trim(const std::string& str) {
 }
 
 bool ConfigManager::load() {
+    config.set_defaults();
+    config.ds_lightbar_schema = 1; // Detected from file if >= 2
     const char* path_to_load = INI_FILE_PATH;
     if (!file_exists(INI_FILE_PATH)) {
         if (file_exists(INI_FILE_PATH_USER)) {
             path_to_load = INI_FILE_PATH_USER;
+        } else if (file_exists(MORYLEFAMILY_INI_PATH)) {
+            path_to_load = MORYLEFAMILY_INI_PATH;
+        } else if (file_exists(MORYLEFAMILY_INI_PATH_USER)) {
+            path_to_load = MORYLEFAMILY_INI_PATH_USER;
+        } else if (file_exists(ONEFAMILY_INI_PATH)) {
+            path_to_load = ONEFAMILY_INI_PATH;
+        } else if (file_exists(ONEFAMILY_INI_PATH_USER)) {
+            path_to_load = ONEFAMILY_INI_PATH_USER;
         } else if (file_exists(LEGACY_INI_FILE_PATH)) {
             path_to_load = LEGACY_INI_FILE_PATH;
         } else if (file_exists(LEGACY_INI_FILE_PATH_USER)) {
@@ -120,9 +206,7 @@ bool ConfigManager::load() {
         }
     }
 
-    // File exists: load and parse current values
-    config.set_defaults();
-
+    // File exists: preserve initial ds_lightbar_schema = 1 so legacy configs without schema key migrate cleanly
     int fd = sceKernelOpen(path_to_load, O_RDONLY, 0);
     if (fd < 0) {
         return false;
@@ -167,8 +251,16 @@ bool ConfigManager::load() {
                     int v = atoi(val.c_str());
                     config.swap_index = (v != 0) ? 1 : 0;
                 } else if (strcasecmp(key.c_str(), "enable_rumble") == 0 || strcasecmp(key.c_str(), "rumble") == 0) {
-                    int v = atoi(val.c_str());
-                    config.rumble_index = (v != 0) ? 0 : 1; // 0=Enabled, 1=Disabled
+                    if (strcasecmp(val.c_str(), "enabled") == 0 || strcasecmp(val.c_str(), "true") == 0 ||
+                        strcasecmp(val.c_str(), "yes") == 0 || strcasecmp(val.c_str(), "on") == 0) {
+                        config.rumble_index = 0;
+                    } else if (strcasecmp(val.c_str(), "disabled") == 0 || strcasecmp(val.c_str(), "false") == 0 ||
+                               strcasecmp(val.c_str(), "no") == 0 || strcasecmp(val.c_str(), "off") == 0) {
+                        config.rumble_index = 1;
+                    } else {
+                        int v = atoi(val.c_str());
+                        config.rumble_index = (v != 0) ? 0 : 1; // 0=Enabled, 1=Disabled
+                    }
                 } else if (strcasecmp(key.c_str(), "trigger_threshold") == 0) {
                     int th = atoi(val.c_str());
                     int best_idx = 1; // default 30
@@ -211,15 +303,54 @@ bool ConfigManager::load() {
                     }
                 } else if (strcasecmp(key.c_str(), "disable_speaker") == 0) {
                     config.disable_speaker = (atoi(val.c_str()) != 0) ? 1 : 0;
+                } else if (strcasecmp(key.c_str(), "quick_menu_battery") == 0) {
+                    config.quick_menu_battery_index = (atoi(val.c_str()) != 0) ? 0 : 1;
+                } else if (strcasecmp(key.c_str(), "overflow_mode") == 0) {
+                    int v = atoi(val.c_str());
+                    if (v >= 0 && v < (int)OVERFLOW_MODE_OPTIONS.size()) config.overflow_mode = v;
                 } else if (strcasecmp(key.c_str(), "dualsense_bt_mode") == 0 || strcasecmp(key.c_str(), "bt_mode") == 0) {
                     int v = atoi(val.c_str());
                     if (v >= 0 && v < (int)DS_BT_MODE_OPTIONS.size()) config.ds_bt_mode = v;
+                } else if (strcasecmp(key.c_str(), "dualsense_usb_mode") == 0 || strcasecmp(key.c_str(), "usb_mode") == 0) {
+                    int v = atoi(val.c_str());
+                    if (v >= 0 && v < (int)DS_USB_MODE_OPTIONS.size()) config.ds_usb_mode = v;
+                } else if (strcasecmp(key.c_str(), "dualsense_lightbar_schema") == 0 || strcasecmp(key.c_str(), "lightbar_schema") == 0) {
+                    config.ds_lightbar_schema = atoi(val.c_str());
                 } else if (strcasecmp(key.c_str(), "dualsense_lightbar_mode") == 0 || strcasecmp(key.c_str(), "lightbar_mode") == 0) {
                     int v = atoi(val.c_str());
                     if (v >= 0 && v < (int)DS_LIGHTBAR_OPTIONS.size()) config.ds_lightbar_mode = v;
                 } else if (strcasecmp(key.c_str(), "dualsense_lightbar_color") == 0 || strcasecmp(key.c_str(), "lightbar_color") == 0) {
                     int v = atoi(val.c_str());
                     if (v >= 0 && v < (int)DS_COLOR_OPTIONS.size()) config.ds_lightbar_color = v;
+                } else if (strcasecmp(key.c_str(), "dualsense_secondary_color") == 0 || strcasecmp(key.c_str(), "secondary_color") == 0) {
+                    int v = atoi(val.c_str());
+                    if (v >= 0 && v < (int)DS_COLOR_OPTIONS.size()) config.ds_secondary_color = v;
+                } else if (strcasecmp(key.c_str(), "dualsense_custom_r") == 0 || strcasecmp(key.c_str(), "custom_r") == 0) {
+                    int v = atoi(val.c_str());
+                    config.ds_custom_r = (v < 0) ? 0 : (v > 255 ? 255 : v);
+                } else if (strcasecmp(key.c_str(), "dualsense_custom_g") == 0 || strcasecmp(key.c_str(), "custom_g") == 0) {
+                    int v = atoi(val.c_str());
+                    config.ds_custom_g = (v < 0) ? 0 : (v > 255 ? 255 : v);
+                } else if (strcasecmp(key.c_str(), "dualsense_custom_b") == 0 || strcasecmp(key.c_str(), "custom_b") == 0) {
+                    int v = atoi(val.c_str());
+                    config.ds_custom_b = (v < 0) ? 0 : (v > 255 ? 255 : v);
+                } else if (strcasecmp(key.c_str(), "dualsense_lightbar_brightness") == 0 || strcasecmp(key.c_str(), "lightbar_brightness") == 0) {
+                    int v = atoi(val.c_str());
+                    if (v < 5) v = 5;
+                    if (v > 100) v = 100;
+                    config.ds_lightbar_brightness = v;
+                } else if (strcasecmp(key.c_str(), "dualsense_fx_speed") == 0 || strcasecmp(key.c_str(), "fx_speed") == 0) {
+                    int v = atoi(val.c_str());
+                    if (v < 1) v = 1;
+                    if (v > 10) v = 10;
+                    config.ds_fx_speed = v;
+                } else if (strcasecmp(key.c_str(), "dualsense_per_controller_color") == 0 || strcasecmp(key.c_str(), "per_controller_color") == 0) {
+                    config.ds_per_controller_color = (atoi(val.c_str()) != 0) ? 1 : 0;
+                } else if (strcasecmp(key.c_str(), "dualsense_rainbow_speed") == 0 || strcasecmp(key.c_str(), "rainbow_speed") == 0) {
+                    int v = atoi(val.c_str());
+                    if (v >= 0 && v < (int)DS_RAINBOW_SPEED_OPTIONS.size()) config.ds_rainbow_speed = v;
+                } else if (strcasecmp(key.c_str(), "dualsense_edge_slot") == 0 || strcasecmp(key.c_str(), "edge_slot") == 0) {
+                    config.ds_edge_slot = (atoi(val.c_str()) != 0) ? 1 : 0;
                 } else if (strcasecmp(key.c_str(), "dualsense_brightness") == 0 || strcasecmp(key.c_str(), "brightness") == 0) {
                     int v = atoi(val.c_str());
                     if (v >= 0 && v < (int)DS_BRIGHTNESS_OPTIONS.size()) config.ds_brightness = v;
@@ -246,17 +377,28 @@ bool ConfigManager::load() {
         line = strtok(NULL, "\r\n");
     }
 
+    if (config.ds_lightbar_schema < 2) {
+        switch (config.ds_lightbar_mode) {
+            case 2: config.ds_lightbar_mode = 5; break; // Battery
+            case 3: config.ds_lightbar_mode = 8; break; // Off
+            case 4: config.ds_lightbar_mode = 1; break; // Custom Color
+            case 5: config.ds_lightbar_mode = 2; break; // Rainbow Cycle
+            default: break;
+        }
+        config.ds_lightbar_schema = 2;
+    }
+
     return true;
 }
 
 bool ConfigManager::save() {
     mkdir("/data", 0777);
-    mkdir("/data/onefamily", 0777);
+    mkdir("/data/morylepad", 0777);
     mkdir("/user", 0777);
     mkdir("/user/data", 0777);
-    mkdir("/user/data/onefamily", 0777);
+    mkdir("/user/data/morylepad", 0777);
 
-    char out[2048];
+    char out[2400];
     int deadzone_val = DEADZONE_VALUES[config.deadzone_index];
     int trigger_val = TRIGGER_VALUES[config.trigger_index];
     int swap_val = (config.swap_index != 0) ? 1 : 0;
@@ -266,9 +408,9 @@ bool ConfigManager::save() {
     const char* back_val = (config.back_button_index == 1) ? "touchpad" : "share";
 
     int len = snprintf(out, sizeof(out),
-        "# OneFamily Daemon - Configuration File\n"
-        "# Generated by OneFamily Companion for PS4\n"
-        "# Location on PS4: /data/onefamily/onefamily.ini\n"
+        "# MorylePad Daemon - Configuration File\n"
+        "# Generated by MorylePad Studio for PS4\n"
+        "# Location on PS4: /data/morylepad/morylepad.ini\n"
         "\n"
         "[Deadzone]\n"
         "stick_deadzone = %d\n"
@@ -277,6 +419,8 @@ bool ConfigManager::save() {
         "[General]\n"
         "enable_rumble = %d\n"
         "enable_notifications = %d\n"
+        "quick_menu_battery = %d\n"
+        "overflow_mode = %d\n"
         "back_button_action = %s\n"
         "disable_speaker = %d\n"
         "\n"
@@ -286,9 +430,20 @@ bool ConfigManager::save() {
         "touchpad_combo_modifier = %d\n"
         "\n"
         "[DualSense]\n"
+        "dualsense_lightbar_schema = 2\n"
         "dualsense_bt_mode = %d\n"
+        "dualsense_usb_mode = %d\n"
         "dualsense_lightbar_mode = %d\n"
         "dualsense_lightbar_color = %d\n"
+        "dualsense_secondary_color = %d\n"
+        "dualsense_custom_r = %d\n"
+        "dualsense_custom_g = %d\n"
+        "dualsense_custom_b = %d\n"
+        "dualsense_lightbar_brightness = %d\n"
+        "dualsense_fx_speed = %d\n"
+        "dualsense_per_controller_color = %d\n"
+        "dualsense_rainbow_speed = %d\n"
+        "dualsense_edge_slot = %d\n"
         "dualsense_brightness = %d\n"
         "dualsense_trigger_mode = %d\n"
         "dualsense_trigger_target = %d\n"
@@ -299,14 +454,26 @@ bool ConfigManager::save() {
         trigger_val,
         rumble_val,
         notify_val,
+        (config.quick_menu_battery_index == 0) ? 1 : 0,
+        config.overflow_mode,
         back_val,
         config.disable_speaker ? 1 : 0,
         swap_val,
         switch_val,
         config.combo_modifier_index,
         config.ds_bt_mode,
+        config.ds_usb_mode,
         config.ds_lightbar_mode,
         config.ds_lightbar_color,
+        config.ds_secondary_color,
+        config.ds_custom_r,
+        config.ds_custom_g,
+        config.ds_custom_b,
+        config.ds_lightbar_brightness,
+        config.ds_fx_speed,
+        config.ds_per_controller_color ? 1 : 0,
+        config.ds_rainbow_speed,
+        config.ds_edge_slot,
         config.ds_brightness,
         config.ds_trigger_mode,
         config.ds_trigger_target,

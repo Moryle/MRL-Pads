@@ -7,13 +7,30 @@
 struct DualSenseDeviceInfo {
     int slot;
     int player_slot;
+    std::string kind;
+    std::string name;
+    std::string conn;
     std::string user_name;
+    bool user_confirmed;
+    bool is_copilot;
     std::string mac;
     int battery_pct;
     bool battery_charging;
     bool extended_mode;
 
-    DualSenseDeviceInfo() : slot(1), player_slot(1), user_name("Player 1"), mac(""), battery_pct(100), battery_charging(false), extended_mode(true) {}
+    DualSenseDeviceInfo() : slot(1), player_slot(1), kind("dualsense_bt"), name("DualSense Wireless"),
+                            conn("Bluetooth"), user_name("Selecting Profile..."),
+                            user_confirmed(false), is_copilot(false), mac(""), battery_pct(100),
+                            battery_charging(false), extended_mode(true) {}
+};
+
+struct BuzzDeviceInfo {
+    int player_slot;
+    std::string user_name;
+    bool user_confirmed;
+    uint8_t mask;
+
+    BuzzDeviceInfo() : player_slot(1), user_name("Initializing..."), user_confirmed(false), mask(0) {}
 };
 
 struct HidStatus {
@@ -28,12 +45,37 @@ struct HidStatus {
     int battery_pct;
     bool battery_charging;
     bool extended_mode;
+    std::string fw_bcd;
+    int cap_rc;
+    int cap_stage;
+    int cap_cands;
+    int cap_mac_hits;
+    std::string ctx_off;
     int device_count;
+    bool usb_connected;
+    std::string usb_type;
+    std::string usb_name;
+    int usb_slot;
+    std::string usb_user;
+    int ps4_count;
+    int ps4_usb_count;
+    int ps5_count;
+    int xbox_count;
+    int buzz_count;
+    int switch_count;
+    int ps3_count;
+    int hid_count;
+    int virtual_confirmed;
     std::vector<DualSenseDeviceInfo> devices;
+    std::vector<BuzzDeviceInfo> buzz_devices;
 
     HidStatus() : connected(false), type("none"), vid(0), pid(0), name("Unknown"),
-                  nbuttons(16), player_slot(1), user_name("Player 1"), battery_pct(100),
-                  battery_charging(false), extended_mode(true), device_count(0) {}
+                  nbuttons(16), player_slot(1), user_name("Selecting Profile..."), battery_pct(100),
+                  battery_charging(false), extended_mode(true), fw_bcd(""), cap_rc(-1),
+                  cap_stage(0), cap_cands(0), cap_mac_hits(0), ctx_off("0x000000"), device_count(0),
+                  usb_connected(false), usb_type("none"), usb_name("None"), usb_slot(1), usb_user("None"),
+                  ps4_count(0), ps4_usb_count(0), ps5_count(0), xbox_count(0), buzz_count(0),
+                  switch_count(0), ps3_count(0), hid_count(0), virtual_confirmed(0) {}
 };
 
 enum Ds4ActionId {

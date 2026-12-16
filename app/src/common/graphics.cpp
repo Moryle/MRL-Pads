@@ -12,11 +12,24 @@
 
 Scene2D::Scene2D(int w, int h, int pixelDepth)
 {
+#ifdef GRAPHICS_USES_FONT
+	this->ftLib = NULL;
+#endif
 	this->width = w;
 	this->height = h;
 	this->depth = pixelDepth;
-	
+	this->video = -1;
+	this->directMemOff = 0;
+	this->directMemAllocationSize = 0;
+	this->videoMemSP = 0;
+	this->videoMem = NULL;
+	this->frameBuffers = NULL;
+	this->flipQueue = NULL;
+	memset(&this->attr, 0, sizeof(this->attr));
+
 	this->frameBufferSize = this->width * this->height * this->depth;
+	this->frameBufferCount = 0;
+	this->activeFrameBufferIdx = 0;
 	this->ramBackBuffer = NULL;
 }
 
@@ -28,6 +41,13 @@ Scene2D::~Scene2D()
 		this->ramBackBuffer = NULL;
 	}
 	deallocateVideoMem();
+#ifdef GRAPHICS_USES_FONT
+	if (this->ftLib)
+	{
+		FT_Done_FreeType(this->ftLib);
+		this->ftLib = NULL;
+	}
+#endif
 }
 
 bool Scene2D::Init(size_t memSize, int numFrameBuffers)
@@ -104,8 +124,11 @@ bool Scene2D::initFlipQueue()
 
 bool Scene2D::allocateFrameBuffers(int num)
 {
+	if (num <= 0) return false;
 	// Allocate frame buffers array
 	this->frameBuffers = new char*[num];
+	this->frameBufferCount = num;
+	this->activeFrameBufferIdx = 0;
 	
 	// Set the display buffers
 	for(int i = 0; i < num; i++)
@@ -163,8 +186,11 @@ bool Scene2D::allocateVideoMem(size_t size, int alignment)
 
 void Scene2D::deallocateVideoMem()
 {
-	// Free the direct memory
-	sceKernelReleaseDirectMemory(this->directMemOff, this->directMemAllocationSize);
+	// Free the direct memory only if allocated
+	if (this->directMemAllocationSize > 0)
+	{
+		sceKernelReleaseDirectMemory(this->directMemOff, this->directMemAllocationSize);
+	}
 	
 	// Zero out meta data
 	this->videoMem = 0;
@@ -173,22 +199,34 @@ void Scene2D::deallocateVideoMem()
 	this->directMemAllocationSize = 0;
 	
 	// Free the frame buffer array
-	delete this->frameBuffers;
-	this->frameBuffers = 0;
+	if (this->frameBuffers)
+	{
+		delete[] this->frameBuffers;
+		this->frameBuffers = NULL;
+	}
+	this->frameBufferCount = 0;
 }
 
 void Scene2D::SetActiveFrameBuffer(int index)
 {
-	this->activeFrameBufferIdx = index;
+	if (index >= 0 && (this->frameBufferCount <= 0 || index < this->frameBufferCount))
+	{
+		this->activeFrameBufferIdx = index;
+	}
 }
 
 void Scene2D::SubmitFlip(int frameID)
 {
-	if (this->ramBackBuffer && this->frameBuffers && this->frameBuffers[this->activeFrameBufferIdx])
+	int idx = this->activeFrameBufferIdx;
+	if (idx < 0 || (this->frameBufferCount > 0 && idx >= this->frameBufferCount)) idx = 0;
+	if (this->ramBackBuffer && this->frameBuffers && this->frameBuffers[idx])
 	{
-		memcpy(this->frameBuffers[this->activeFrameBufferIdx], this->ramBackBuffer, this->frameBufferSize);
+		memcpy(this->frameBuffers[idx], this->ramBackBuffer, this->frameBufferSize);
 	}
-	sceVideoOutSubmitFlip(this->video, this->activeFrameBufferIdx, ORBIS_VIDEO_OUT_FLIP_VSYNC, frameID);
+	if (this->video >= 0)
+	{
+		sceVideoOutSubmitFlip(this->video, idx, ORBIS_VIDEO_OUT_FLIP_VSYNC, frameID);
+	}
 }
 
 void Scene2D::FrameWait(int frameID)
@@ -196,8 +234,8 @@ void Scene2D::FrameWait(int frameID)
 	OrbisKernelEvent evt;
 	int count;
 	
-	// If the video handle is not initialized, bail out. This is mostly a failsafe, this should never happen.
-	if(this->video == 0)
+	// If the video handle is not initialized, bail out.
+	if(this->video < 0)
 		return;
 		
 	for(;;)
@@ -218,8 +256,8 @@ void Scene2D::FrameWait(int frameID)
 
 void Scene2D::FrameBufferSwap()
 {
-	// Swap the frame buffer for some perf
-	this->activeFrameBufferIdx = (this->activeFrameBufferIdx + 1) % 2;
+	int cnt = (this->frameBufferCount > 0) ? this->frameBufferCount : 2;
+	this->activeFrameBufferIdx = (this->activeFrameBufferIdx + 1) % cnt;
 }
 
 void Scene2D::FrameBufferClear()
@@ -232,17 +270,24 @@ void Scene2D::FrameBufferClear()
 #ifdef GRAPHICS_USES_FONT
 bool Scene2D::InitFont(FT_Face *face, const char *fontPath, int fontSize)
 {
-	int rc;
-	
-	rc = FT_New_Face(this->ftLib, fontPath, 0, face);
-	
-	if(rc < 0)
+	if (!face || !fontPath || !this->ftLib)
 		return false;
 
-	rc = FT_Set_Pixel_Sizes(*face, 0, fontSize);
-	
-	if(rc < 0)
+	*face = NULL;
+	int rc = FT_New_Face(this->ftLib, fontPath, 0, face);
+	if (rc != 0 || !(*face))
+	{
+		*face = NULL;
 		return false;
+	}
+
+	rc = FT_Set_Pixel_Sizes(*face, 0, fontSize);
+	if (rc != 0)
+	{
+		FT_Done_Face(*face);
+		*face = NULL;
+		return false;
+	}
 	
 	return true;
 }
@@ -341,19 +386,47 @@ struct CachedGlyph {
 	CachedGlyph() : width(0), rows(0), left(0), top(0), advanceX(0), loaded(false) {}
 };
 
-static std::map<FT_Face, std::vector<CachedGlyph> > s_glyphCache;
+static std::map<FT_Face, std::map<uint32_t, CachedGlyph> > s_glyphCache;
 
-static const CachedGlyph* get_cached_glyph(FT_Face face, unsigned char ch)
+static uint32_t utf8_next_codepoint(const char* txt, size_t& i)
 {
-	std::vector<CachedGlyph>& faceCache = s_glyphCache[face];
-	if (faceCache.empty())
+	uint8_t c0 = (uint8_t)txt[i++];
+	if (c0 < 0x80) return c0;
+	if ((c0 & 0xE0) == 0xC0 && txt[i] != '\0')
 	{
-		faceCache.resize(256);
+		uint8_t c1 = (uint8_t)txt[i++];
+		if ((c1 & 0xC0) == 0x80)
+			return ((uint32_t)(c0 & 0x1F) << 6) | (uint32_t)(c1 & 0x3F);
 	}
-	CachedGlyph& cg = faceCache[ch];
+	else if ((c0 & 0xF0) == 0xE0 && txt[i] != '\0' && txt[i + 1] != '\0')
+	{
+		uint8_t c1 = (uint8_t)txt[i++];
+		uint8_t c2 = (uint8_t)txt[i++];
+		if ((c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80)
+			return ((uint32_t)(c0 & 0x0F) << 12) | ((uint32_t)(c1 & 0x3F) << 6) | (uint32_t)(c2 & 0x3F);
+	}
+	else if ((c0 & 0xF8) == 0xF0 && txt[i] != '\0' && txt[i + 1] != '\0' && txt[i + 2] != '\0')
+	{
+		uint8_t c1 = (uint8_t)txt[i++];
+		uint8_t c2 = (uint8_t)txt[i++];
+		uint8_t c3 = (uint8_t)txt[i++];
+		if ((c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80 && (c3 & 0xC0) == 0x80)
+			return ((uint32_t)(c0 & 0x07) << 18) | ((uint32_t)(c1 & 0x3F) << 12) | ((uint32_t)(c2 & 0x3F) << 6) | (uint32_t)(c3 & 0x3F);
+	}
+	return c0;
+}
+
+static const CachedGlyph* get_cached_glyph(FT_Face face, uint32_t cp)
+{
+	std::map<uint32_t, CachedGlyph>& faceCache = s_glyphCache[face];
+	CachedGlyph& cg = faceCache[cp];
 	if (!cg.loaded)
 	{
-		FT_UInt glyph_index = FT_Get_Char_Index(face, ch);
+		FT_UInt glyph_index = FT_Get_Char_Index(face, cp);
+		if (glyph_index == 0 && cp != 0 && cp != ' ')
+		{
+			glyph_index = FT_Get_Char_Index(face, '?');
+		}
 		if (FT_Load_Glyph(face, glyph_index, FT_LOAD_DEFAULT) == 0)
 		{
 			FT_GlyphSlot slot = face->glyph;
@@ -385,15 +458,18 @@ int Scene2D::GetTextWidth(const char *txt, FT_Face face)
 	if (!txt || !face) return 0;
 	int totalWidth = 0;
 	int lineWidth = 0;
-	for (size_t i = 0; txt[i] != '\0'; i++)
+	size_t i = 0;
+	while (txt[i] != '\0')
 	{
 		if (txt[i] == '\n')
 		{
 			if (lineWidth > totalWidth) totalWidth = lineWidth;
 			lineWidth = 0;
+			i++;
 			continue;
 		}
-		const CachedGlyph* cg = get_cached_glyph(face, (unsigned char)txt[i]);
+		uint32_t cp = utf8_next_codepoint(txt, i);
+		const CachedGlyph* cg = get_cached_glyph(face, cp);
 		if (cg)
 		{
 			lineWidth += cg->advanceX;
@@ -405,21 +481,24 @@ int Scene2D::GetTextWidth(const char *txt, FT_Face face)
 
 void Scene2D::DrawText(char *txt, FT_Face face, int startX, int startY, Color bgColor, Color fgColor)
 {
+	(void)bgColor;
 	if (!txt || !face) return;
 	int xOffset = 0;
 	int yOffset = 0;
-	size_t len = strlen(txt);
+	size_t n = 0;
 
-	for (size_t n = 0; n < len; n++)
+	while (txt[n] != '\0')
 	{
 		if (txt[n] == '\n')
 		{
 			xOffset = 0;
 			yOffset += (face->size ? (face->size->metrics.height >> 6) : 24);
+			n++;
 			continue;
 		}
 
-		const CachedGlyph* cg = get_cached_glyph(face, (unsigned char)txt[n]);
+		uint32_t cp = utf8_next_codepoint(txt, n);
+		const CachedGlyph* cg = get_cached_glyph(face, cp);
 		if (!cg || !cg->loaded) continue;
 
 		if (cg->width > 0 && cg->rows > 0 && !cg->buffer.empty())

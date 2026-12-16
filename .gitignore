@@ -24,3 +24,11 @@ app/sce_sys/param.sfo
 # OS files
 Thumbs.db
 .DS_Store
+
+# Daemon copied into the app at build time (build_app.ps1)
+app/assets/payload/*.bin
+
+# UI preview tool build output
+tools/ui_preview/*.exe
+__pycache__/
+*.pyc

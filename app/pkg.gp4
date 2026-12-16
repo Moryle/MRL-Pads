@@ -4,7 +4,7 @@
 		<volume_type>pkg_ps4_app</volume_type>
 		<volume_id>PS4VOLUME</volume_id>
 		<volume_ts>2026-10-26 07:00:00</volume_ts>
-		<package content_id="UP9000-XBOX00001_00-XBOXCONFIGURATOR" passcode="00000000000000000000000000000000"
+		<package content_id="UP9000-MRYL00001_00-MORYLEFAMILYAPP0" passcode="00000000000000000000000000000000"
 			storage_type="digital50" app_type="full" c_date="2026-10-26" />
 		<chunk_info chunk_count="1" scenario_count="1">
 			<chunks>
@@ -21,11 +21,17 @@
 		<file targ_path="sce_sys/param.sfo" orig_path="sce_sys/param.sfo" />
 		<file targ_path="sce_sys/icon0.png" orig_path="sce_sys/icon0.png" />
 		<file targ_path="sce_sys/pic0.png" orig_path="sce_sys/pic0.png" />
+		<file targ_path="sce_sys/pic1.png" orig_path="sce_sys/pic1.png" />
 		<file targ_path="sce_sys/keystone" orig_path="sce_sys/keystone" />
 		<file targ_path="sce_module/libc.prx" orig_path="sce_module/libc.prx" />
 		<file targ_path="sce_module/libSceFios2.prx" orig_path="sce_module/libSceFios2.prx" />
 		<file targ_path="assets/fonts/font.ttf" orig_path="assets/fonts/font.ttf" />
 		<file targ_path="assets/images/bg_native.png" orig_path="assets/images/bg_native.png" />
+		<file targ_path="assets/images/pad_ps5.png" orig_path="assets/images/pad_ps5.png" />
+		<file targ_path="assets/images/pad_ps4.png" orig_path="assets/images/pad_ps4.png" />
+		<file targ_path="assets/images/pad_xbox.png" orig_path="assets/images/pad_xbox.png" />
+		<file targ_path="assets/images/pad_switch.png" orig_path="assets/images/pad_switch.png" />
+		<file targ_path="assets/images/pad_buzz.png" orig_path="assets/images/pad_buzz.png" />
 		<file targ_path="assets/icons/xbox_logo.png" orig_path="assets/icons/xbox_logo.png" />
 		<file targ_path="assets/icons/icon_gear.png" orig_path="assets/icons/icon_gear.png" />
 		<file targ_path="assets/icons/icon_info.png" orig_path="assets/icons/icon_info.png" />
@@ -55,7 +61,13 @@
 		<file targ_path="assets/icons/btn_dpad_left.png" orig_path="assets/icons/btn_dpad_left.png" />
 		<file targ_path="assets/icons/btn_dpad_right.png" orig_path="assets/icons/btn_dpad_right.png" />
 		<file targ_path="assets/icons/card_icon_remap.png" orig_path="assets/icons/card_icon_remap.png" />
-		<file targ_path="assets/payload/onefamily.bin" orig_path="assets/payload/onefamily.bin" />
+		<file targ_path="assets/icons/mrl_logo.png" orig_path="assets/icons/mrl_logo.png" />
+		<file targ_path="assets/payload/morylepad.bin" orig_path="assets/payload/morylepad.bin" />
+		<file targ_path="assets/icons/notify_buzz.png" orig_path="assets/icons/notify_buzz.png" />
+		<file targ_path="assets/icons/notify_ps5.png" orig_path="assets/icons/notify_ps5.png" />
+		<file targ_path="assets/icons/notify_ps4.png" orig_path="assets/icons/notify_ps4.png" />
+		<file targ_path="assets/icons/notify_xbox.png" orig_path="assets/icons/notify_xbox.png" />
+		<file targ_path="assets/icons/notify_switch.png" orig_path="assets/icons/notify_switch.png" />
 	</files>
 	<rootdir>
 		<dir targ_name="sce_sys">
