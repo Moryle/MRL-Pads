@@ -61,7 +61,7 @@ static inline int native_pads_on_slot(const HidStatus& status, const TesterState
     if (s < 0 || s >= 4 || !tester.slotConnected[s]) return 0;
     // Slot s here is the s-th signed-in user. The daemon numbers players by the
     // PS4's player colour instead, and the two disagree whenever users signed in
-    // out of colour order -- a buzzer on MORYLE (colour P1, signed in second) was
+    // out of colour order -- a buzzer on a profile with colour P1 that signed in second was
     // then counted on nobody's slot and drawn as a DualShock 4. So a daemon pad
     // belongs to this slot by the profile it is on; the number is only a
     // fallback for a profile whose name could not be read.

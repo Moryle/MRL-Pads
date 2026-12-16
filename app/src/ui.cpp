@@ -1489,7 +1489,7 @@ void UI::render_controller_editor(Scene2D* scene, const AppConfig& cfg, int sele
     std::vector<UiControllerEntry> entries = build_unified_controllers(status, tester);
     UiControllerEntry active;
     active.slot = 1; active.kind = "dualsense_bt"; active.name = "DualSense Wireless";
-    active.conn = "Bluetooth"; active.userName = "Moryle"; active.batteryPct = 85; active.confirmed = true; active.extendedMode = true;
+    active.conn = "Bluetooth"; active.userName = "Player 1"; active.batteryPct = 85; active.confirmed = true; active.extendedMode = true;
     if (!entries.empty()) {
         int idx = selectedCtrlRow;
         if (idx < 0) idx = 0;

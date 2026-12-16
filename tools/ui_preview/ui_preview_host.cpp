@@ -360,7 +360,7 @@ static void init_preview_base(AppConfig& cfg, HidStatus& status, TesterState& te
         status.pid = 0x0CE6;
         status.name = "DualSense Wireless";
         status.player_slot = 1;
-        status.user_name = "Moryle";
+        status.user_name = "Player 1";
         status.battery_pct = 85;
         status.extended_mode = true;
         status.fw_bcd = "0x1402";
@@ -368,9 +368,9 @@ static void init_preview_base(AppConfig& cfg, HidStatus& status, TesterState& te
         status.ctx_off = "0x2612750";
         status.ps4_count = 1; status.ps5_count = 3; status.xbox_count = 1; status.buzz_count = 4; status.switch_count = 1;
 
-        DualSenseDeviceInfo d1; d1.player_slot = 1; d1.kind = "dualsense_bt"; d1.name = "DualSense Wireless"; d1.conn = "Bluetooth"; d1.user_name = "Moryle"; d1.user_confirmed = true; d1.mac = "143A9AC998D1"; d1.battery_pct = 85; d1.extended_mode = true;
-        DualSenseDeviceInfo d2; d2.player_slot = 2; d2.kind = "dualsense_bt"; d2.name = "DualSense Wireless"; d2.conn = "Bluetooth"; d2.user_name = "Guest"; d2.user_confirmed = true; d2.mac = "D027885FA104"; d2.battery_pct = 55; d2.battery_charging = true; d2.extended_mode = true;
-        DualSenseDeviceInfo d3; d3.player_slot = 3; d3.kind = "ds4"; d3.name = "DualShock 4"; d3.conn = "Bluetooth"; d3.user_name = "Co-Pilot"; d3.user_confirmed = true; d3.is_copilot = true; d3.mac = "84C5A6912B77"; d3.battery_pct = 92; d3.extended_mode = true;
+        DualSenseDeviceInfo d1; d1.player_slot = 1; d1.kind = "dualsense_bt"; d1.name = "DualSense Wireless"; d1.conn = "Bluetooth"; d1.user_name = "Player 1"; d1.user_confirmed = true; d1.mac = "02000000A001"; d1.battery_pct = 85; d1.extended_mode = true;
+        DualSenseDeviceInfo d2; d2.player_slot = 2; d2.kind = "dualsense_bt"; d2.name = "DualSense Wireless"; d2.conn = "Bluetooth"; d2.user_name = "Guest"; d2.user_confirmed = true; d2.mac = "02000000A002"; d2.battery_pct = 55; d2.battery_charging = true; d2.extended_mode = true;
+        DualSenseDeviceInfo d3; d3.player_slot = 3; d3.kind = "ds4"; d3.name = "DualShock 4"; d3.conn = "Bluetooth"; d3.user_name = "Co-Pilot"; d3.user_confirmed = true; d3.is_copilot = true; d3.mac = "02000000A003"; d3.battery_pct = 92; d3.extended_mode = true;
         DualSenseDeviceInfo d4; d4.player_slot = 4; d4.kind = "xboxone"; d4.name = "Xbox Wireless Controller"; d4.conn = "USB"; d4.user_name = "Player 4"; d4.user_confirmed = true; d4.mac = ""; d4.battery_pct = -1; d4.extended_mode = true;
         DualSenseDeviceInfo d5; d5.player_slot = 2; d5.kind = "buzz"; d5.name = "Sony Buzz! Buzzer 1"; d5.conn = "USB Hub"; d5.user_name = "Player 5"; d5.user_confirmed = true; d5.mac = ""; d5.battery_pct = -1; d5.extended_mode = true;
         DualSenseDeviceInfo d6; d6.player_slot = 3; d6.kind = "switch_pro"; d6.name = "Nintendo Switch Pro"; d6.conn = "USB"; d6.user_name = "Player 6"; d6.user_confirmed = true; d6.mac = ""; d6.battery_pct = -1; d6.extended_mode = true;
@@ -535,7 +535,7 @@ int main(int argc, char** argv) {
             else if (k == "pending") {
                 if (!status.devices.empty()) {
                     status.devices[0].user_confirmed = (iv == 0);
-                    status.devices[0].user_name = (iv != 0) ? "Selecting Profile..." : "Moryle";
+                    status.devices[0].user_name = (iv != 0) ? "Selecting Profile..." : "Player 1";
                 }
             }
             else if (k == "test_mode") tester.testMode = (iv != 0);

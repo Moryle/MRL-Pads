@@ -119,8 +119,13 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host "=== Creating eboot.bin via create-fself ==="
-& $CREATE_FSELF -in "$ELF" -out "$OELF" -eboot "$EBOOT" -paid 0x3800000000000011
-if ($LASTEXITCODE -ne 0) {
+# create-fself stores its -in path inside the eboot, so hand it a path relative
+# to the app folder: an absolute one would publish the builder's folder names.
+Push-Location "$APP_DIR"
+& $CREATE_FSELF -in "bin/app.elf" -out "bin/app.oelf" -eboot "eboot.bin" -paid 0x3800000000000011
+$fselfExit = $LASTEXITCODE
+Pop-Location
+if ($fselfExit -ne 0) {
     Write-Error "Failed to create eboot.bin"
     exit 1
 }

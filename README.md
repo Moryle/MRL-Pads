@@ -1,7 +1,8 @@
 <h1 align="center">MRL Pad's</h1>
 <p align="center">
   <b>Use PS5, Xbox, Switch, PC and Buzz! controllers on a jailbroken PS4.</b><br>
-  A background daemon plus a companion app for GoldHEN.
+  A background daemon plus a companion app for GoldHEN.<br>
+  Made by <b>Moryle</b> · <a href="https://discord.gg/4rtd39HbH">Join the Discord</a>
 </p>
 
 <p align="center">
@@ -9,6 +10,7 @@
   <img src="https://img.shields.io/badge/GoldHEN-2.4b18.10%2B-0070D1?style=for-the-badge" alt="GoldHEN 2.4b18.10+"/>
   <img src="https://img.shields.io/badge/Platform-PS4-blue?style=for-the-badge" alt="PS4"/>
   <img src="https://img.shields.io/badge/License-MIT-orange?style=for-the-badge" alt="MIT"/>
+  <a href="https://discord.gg/4rtd39HbH"><img src="https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Join the Discord"/></a>
 </p>
 
 <p align="center">
@@ -29,8 +31,9 @@
 8. [Troubleshooting](#troubleshooting)
 9. [Uninstalling](#uninstalling)
 10. [Building from source](#building-from-source)
-11. [Credits](#credits)
-12. [License](#license)
+11. [Community & help](#community--help)
+12. [Credits](#credits)
+13. [License](#license)
 
 ---
 
@@ -68,7 +71,7 @@ home screen, the quick menu, sign-in, settings and every game.
 
 | | |
 | :--- | :--- |
-| **PS4** | Jailbroken, firmware 5.05 up to 13.52 and newer (tested on 14.02). |
+| **PS4** | Jailbroken, firmware 5.05 up to 13.52 and newer. |
 | **GoldHEN** | **2.4b18.10 or newer** (2.4b18.12 or newer recommended). Older versions can't start background payloads properly. |
 | **GoldHEN setting** | *Settings → GoldHEN → PayLoader → Enable AutoRun* switched **on**, so MRL Pad's starts with the console. |
 
@@ -186,7 +189,8 @@ restart.
 - `morylepad.ini` – settings.
 - `controllers/<VID>_<PID>.ini` – button mappings for PC/HID pads.
 
-Report problems in [Issues](../../issues) and attach `morylepad.log`.
+Need help? Ask in the [Discord server](https://discord.gg/4rtd39HbH), or open an
+[issue](../../issues). Either way, attach `morylepad.log`.
 
 ---
 
@@ -235,9 +239,19 @@ The version number lives in `version.properties` (`set_version.ps1` updates it).
 
 ---
 
+## Community & help
+
+Come hang out, show your setup, ask questions or get help with problems on the
+**[MRL Pad's Discord server](https://discord.gg/4rtd39HbH)**. Everyone's welcome.
+
+Bugs and controller requests are also welcome as [GitHub issues](../../issues).
+
+---
+
 ## Credits
 
-- **MRL Pad's** is built on [**OneFamily**](https://github.com/ChiricoG/OneFamily)
+- **MRL Pad's** is made by **Moryle** (Discord: `moryle__`).
+- It is built on [**OneFamily**](https://github.com/ChiricoG/OneFamily)
   by **Gianmarco Chirico**, released under the MIT License. Most of the controller
   support comes from that project.
 - **[Diram1x](https://github.com/Diramix)** – research on PS4 Bluetooth allowlist
