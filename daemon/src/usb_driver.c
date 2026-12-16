@@ -611,9 +611,14 @@ static void close_slot(UsbSlotCtx* ctx) {
     uint64_t alive_us = (ctx->connect_time_us > 0) ? (daemon_sys_time_us() - ctx->connect_time_us) : UINT64_MAX;
     bool is_reenum_disconnect = (ctx->is_reenum_ds4 && !had_any_reports && alive_us < 2000000ULL);
 
-    for (int b = BUZZ_MAX_CONTROLLERS - 1; b >= 0; b--) {
-        if (ctx->buzz_vpad_slots[b] >= 0) {
-            vpad_slot_close(ctx->buzz_vpad_slots[b]);
+    // Handsets riding the hub's pad go first, so closing the pad itself never
+    // promotes one of them to a console controller of its own on the way out.
+    for (int pass = 0; pass < 2; pass++) {
+        for (int b = BUZZ_MAX_CONTROLLERS - 1; b >= 0; b--) {
+            int s = ctx->buzz_vpad_slots[b];
+            if (s < 0) continue;
+            if (pass == 0 && !vpad_slot_is_copilot(s)) continue;
+            vpad_slot_close(s);
             ctx->buzz_vpad_slots[b] = -1;
         }
     }
@@ -2611,7 +2616,7 @@ static void poll_usb_slot(UsbSlotCtx* ctx, uint64_t now_us, int active_usb_count
              */
             if (ctx->buzz_last_masks[b] == 0 && !(ctx->buzz_wants_pad & (1u << b))) continue;
 
-            // true: each handset is its own player -- own account, never shared or taken.
+            // The first handset opens the hub's pad; the rest ride on it (see vpad_slot_open_dev_ex).
             if (vpad_slot_open_dev_ex(VPAD_SOURCE_USB, buzz_slot_device_key_ex(ctx->state.vid, ctx->state.pid, ctx->bus_num, ctx->dev_addr, b), true, &ctx->buzz_vpad_slots[b]) == 0 &&
                 ctx->buzz_vpad_slots[b] >= 0) {
                 ctx->buzz_wants_pad &= (uint8_t)~(1u << b);

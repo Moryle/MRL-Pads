@@ -3,6 +3,16 @@
 All notable changes are documented in this file. MRL Pad's is built on
 OneFamily; entries before v1.4.0 are from OneFamily.
 
+## [v1.4.4] - MRL Pad's
+
+- **Backing out of "Who is using this controller?":** pressing Circle on the profile picker of a pad that was just switched on no longer leaves that pad signed in to an account that was already playing. The pad stays connected but drives nobody ("No profile (press PS)") until you press PS on it, which brings the picker back.
+
+## [v1.4.3] - MRL Pad's
+
+- **DualSense pads stay separate:** a DualSense that was just switched on no longer takes the profile of the pad already playing and folds that pad into itself as a Co-Pilot. Every DualSense is its own controller on its own profile, the way DS4Windows does it on a PC. A pad's light-bar colour only names its profile once it has held for half a second, and never takes a profile another live pad already has.
+- **Four buzzers next to a DualShock 4:** the PS4 takes four controllers at a time. One Buzz! hub now counts as one of them, not four: the first buzzer pressed opens the hub's pad and the other buzzers share it. Buzz! game scripts still read each buzzer on its own from `buzz.state`.
+- **"4 Users Full" overflow:** a fifth pad only becomes a Co-Pilot after 15 s, and only when every signed-in profile already has a pad of its own.
+
 ## [v1.4.2] - MRL Pad's
 
 - **Update check at startup:** the app opens on a "Checking for updates" screen. Nothing new (or offline, or no answer within 8 s): it goes straight in. A new version gets a download screen with a progress bar, then a "ready" screen with the install steps. Circle skips the download screen; the download continues in the background.

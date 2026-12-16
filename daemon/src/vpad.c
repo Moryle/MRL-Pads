@@ -110,6 +110,13 @@ typedef struct {
     bool user_identified;
     bool user_notified;
     int8_t remote_slot_hint;
+    int8_t hint_pending;       // light-bar colour seen last poll, +1 (0 = none yet)
+    uint64_t hint_since_us;    // when hint_pending was first seen
+    bool hint_conflict_logged;
+    uint64_t picker_circle_us; // last Circle press while the pad had no profile
+    uint64_t picker_cross_us;  // last Cross press while the pad had no profile
+    bool parked;               // picker cancelled: pad drives nobody until PS is pressed
+    bool parked_ps_down;
     uint32_t insert_failures;
     uint64_t opened_at_us;
     uint64_t ps_pulse_until_us;
@@ -508,6 +515,7 @@ static void vpad_poweroff_physical_ds4(void) {
 
 static bool vpad_uid_valid(SceUserServiceUserId uid);
 static bool vpad_uid_already_bound(SceUserServiceUserId uid, int exclude_slot);
+static void vpad_sync_copilots_for(int target);
 
 static int vpad_bind_user_slot(int slot_idx, ConfigMode mode, int *out_slot, char *out_username, size_t username_len) {
     if (slot_idx < 0 || slot_idx >= VPAD_MAX_SLOTS || !g_slots[slot_idx].active || g_slots[slot_idx].handle < 0) {
@@ -685,6 +693,9 @@ static int vpad_bind_user_slot(int slot_idx, ConfigMode mode, int *out_slot, cha
         }
     }
 
+    // Buzz! handsets riding this pad (see vpad_slot_open_dev_ex) follow its account.
+    vpad_sync_copilots_for(slot_idx);
+
     if (out_slot) *out_slot = player_slot;
     if (out_username && username_len > 0) {
         strncpy(out_username, g_slots[slot_idx].assigned_username, username_len - 1);
@@ -843,6 +854,11 @@ static void vpad_format_copilot_name(int slot, int target) {
     char tmp[36];
     strncpy(tmp, base, sizeof(tmp) - 1);
     tmp[sizeof(tmp) - 1] = '\0';
+    if (g_slots[slot].party_handset && target >= 0 && target < VPAD_MAX_SLOTS && g_slots[target].party_handset) {
+        // A Buzz! handset riding its hub's pad is just on that account.
+        snprintf(g_slots[slot].assigned_username, sizeof(g_slots[slot].assigned_username), "%s", tmp);
+        return;
+    }
     snprintf(g_slots[slot].assigned_username, sizeof(g_slots[slot].assigned_username), "Co-Pilot -> %s", tmp);
 }
 
@@ -1002,6 +1018,99 @@ static bool vpad_promote_copilot_slot(int slot) {
     return false;
 }
 
+/*
+ * ------------------------------------------------------------ cancelled picker
+ *
+ * Switch on a pad and the console asks "Who is using this controller?". Back
+ * out of that with Circle and the console hands the pad to an account that is
+ * already signed in anyway, so a pad nobody wanted ends up driving someone
+ * else's player. A pad whose picker was cancelled is parked instead: it stays
+ * connected but every button except PS reads as released, so it drives nobody.
+ * Pressing PS on it re-plugs its virtual device, which puts a fresh picker on
+ * screen, and the pad joins whoever is picked there.
+ */
+static bool vpad_picker_was_cancelled(int s, uint64_t now) {
+    if (g_slots[s].party_handset || g_slots[s].is_copilot) return false;
+    // Circle with no Cross at all since the pad appeared: nothing was ever picked. One Cross, and the
+    // pad is treated as picked for good -- a later Circle in a game must never park a pad in use.
+    uint64_t c = g_slots[s].picker_circle_us;
+    if (c == 0 || now - c > 5000000ULL) return false;
+    return g_slots[s].picker_cross_us == 0;
+}
+
+static void vpad_park_slot(int s, SceUserServiceUserId uid) {
+    if (g_slots[s].parked) return;
+    g_slots[s].parked = true;
+    g_slots[s].parked_ps_down = false;
+    g_slots[s].remote_slot_hint = -1;
+    g_slots[s].hint_pending = 0;
+    snprintf(g_slots[s].assigned_username, sizeof(g_slots[s].assigned_username), "No profile (press PS)");
+    daemon_log(LOG_LEVEL_INFO, "Virtual slot %d: profile picker cancelled -- not taking user 0x%08X, pad parked until PS",
+               s, uid);
+    daemon_notify("MRL Pad's: Controller not signed in. Press PS on it to pick a profile.");
+    bt_driver_write_status();
+}
+
+static bool vpad_replug_for_picker(int s) {
+    if (s_shutting_down || !p_scePadVirtualDeviceAddDevice) return false;
+    vpad_delete_kernel_handle_only(s);
+    daemon_sys_usleep(400000); // let SceMbus finish DEVICE_REMOVED first
+
+    ScePadVirtualDeviceParam param;
+    memset(&param, 0, sizeof(param));
+    param.size = sizeof(param);
+    param.type = 1;
+    param.flags = 0;
+
+    int vHandle = -1;
+    int ret = -1;
+    for (int attempt = 0; attempt < 3 && (ret < 0 || vHandle < 0); attempt++) {
+        if (attempt > 0) daemon_sys_usleep(300000);
+        ret = p_scePadVirtualDeviceAddDevice(&param, &vHandle);
+        if (ret < 0 || vHandle < 0) {
+            if (vpad_elevate_creds(0) == 0) {
+                ret = p_scePadVirtualDeviceAddDevice(&param, &vHandle);
+                vpad_elevate_creds(1);
+            }
+        }
+    }
+    if (ret < 0 || vHandle < 0) {
+        daemon_log(LOG_LEVEL_ERROR, "Virtual slot %d: re-plug for the profile picker failed (0x%08X)", s, ret);
+        return false;
+    }
+
+    g_slots[s].handle = vHandle;
+    g_slots[s].parked = false;
+    g_slots[s].parked_ps_down = false;
+    g_slots[s].picker_circle_us = 0;
+    g_slots[s].picker_cross_us = 0;
+    g_slots[s].bound_user_id = SCE_USER_SERVICE_USER_ID_INVALID;
+    g_slots[s].user_identified = false;
+    g_slots[s].user_notified = false;
+    g_slots[s].remote_slot_hint = -1;
+    g_slots[s].hint_pending = 0;
+    g_slots[s].hint_conflict_logged = false;
+    g_slots[s].has_sent_first = false;
+    memset(&g_slots[s].last_sent_data, 0, sizeof(OrbisPadData));
+    g_slots[s].last_color_r = 0;
+    g_slots[s].last_color_g = 0;
+    g_slots[s].last_color_b = 0;
+    g_slots[s].insert_failures = 0;
+    g_slots[s].last_ps_state = 0;
+    g_slots[s].ps_pulse_active = false;
+    g_slots[s].ps_pulse_until_us = 0;
+    g_slots[s].opened_at_us = daemon_sys_time_us();
+    snprintf(g_slots[s].assigned_username, sizeof(g_slots[s].assigned_username), "Selecting Profile...");
+    vpad_sync_global_handle();
+    s_last_add_device_us = g_slots[s].opened_at_us;
+    if (p_scePadSetConnection) {
+        p_scePadSetConnection(vHandle, 1);
+    }
+    daemon_log(LOG_LEVEL_INFO, "Virtual slot %d re-plugged (handle=0x%X): profile picker on screen", s, vHandle);
+    bt_driver_write_status();
+    return true;
+}
+
 static bool vpad_uid_valid(SceUserServiceUserId uid) {
     return (uid != SCE_USER_SERVICE_USER_ID_INVALID && uid != 0 && (uint32_t)uid != 0xFFFFFFFFU);
 }
@@ -1122,14 +1231,14 @@ void vpad_check_user_rebind(ConfigMode mode) {
             if (!was_present) {
                 int chosen = -1;
                 for (int s = 0; s < VPAD_MAX_SLOTS; s++) {
-                    if (g_slots[s].active && !g_slots[s].is_copilot && !g_slots[s].user_identified && g_slots[s].remote_slot_hint == u) {
+                    if (g_slots[s].active && !g_slots[s].is_copilot && !g_slots[s].user_identified && !g_slots[s].parked && g_slots[s].remote_slot_hint == u) {
                         chosen = s;
                         break;
                     }
                 }
                 if (chosen < 0) {
                     for (int s = 0; s < VPAD_MAX_SLOTS; s++) {
-                        if (g_slots[s].active && !g_slots[s].is_copilot && !g_slots[s].user_identified) {
+                        if (g_slots[s].active && !g_slots[s].is_copilot && !g_slots[s].user_identified && !g_slots[s].parked) {
                             chosen = s;
                             break;
                         }
@@ -1154,7 +1263,7 @@ void vpad_check_user_rebind(ConfigMode mode) {
         // clean up displaced slots without leaking kernel handles, and handle >4 controller overflow!
         uint64_t now_rebind = daemon_sys_time_us();
         for (int s = 0; s < VPAD_MAX_SLOTS; s++) {
-            if (!g_slots[s].active || g_slots[s].is_copilot || g_slots[s].user_identified) continue;
+            if (!g_slots[s].active || g_slots[s].is_copilot || g_slots[s].user_identified || g_slots[s].parked) continue;
             int hint = g_slots[s].remote_slot_hint;
             if (hint >= 0 && hint < SCE_USER_SERVICE_MAX_LOGIN_USERS) {
                 SceUserServiceUserId uid = SCE_USER_SERVICE_USER_ID_INVALID;
@@ -1193,25 +1302,43 @@ void vpad_check_user_rebind(ConfigMode mode) {
                         if (vpad_assign_slot_to_user(s, uid, actual_pslot)) meta_changed = true;
                         continue;
                     }
+                    // The picker was backed out of: whatever account the pad landed on, it was not chosen.
+                    if (vpad_picker_was_cancelled(s, now_rebind)) {
+                        vpad_park_slot(s, uid);
+                        meta_changed = true;
+                        continue;
+                    }
+                    /*
+                     * Every other pad is its own controller, as on a PC with
+                     * DS4Windows. The colour is only a guess at who picked this
+                     * pad -- a pad that was just switched on glows blue, the
+                     * colour of Player 1, before anyone has picked anything.
+                     * That guess used to win: it took the account from the pad
+                     * that really had it and folded that pad into the new one
+                     * as a Co-Pilot, so two people drove one player and the
+                     * second account had no controller. A guess that lands on
+                     * an account another live pad already has is now ignored;
+                     * the pad keeps waiting for its own colour.
+                     */
+                    int holder = -1;
                     for (int k = 0; k < VPAD_MAX_SLOTS; k++) {
                         if (k != s && g_slots[k].active && !g_slots[k].is_copilot && !g_slots[k].party_handset &&
-                            g_slots[k].bound_user_id == uid) {
-                            if (g_daemon_config.overflow_mode == 1) {
-                                g_slots[k].bound_user_id = SCE_USER_SERVICE_USER_ID_INVALID;
-                            } else {
-                                vpad_slot_close(k);
-                            }
+                            g_slots[k].handle >= 0 && g_slots[k].bound_user_id == uid) {
+                            holder = k;
+                            break;
                         }
                     }
-                    if (vpad_assign_slot_to_user(s, uid, actual_pslot)) {
-                        if (g_daemon_config.overflow_mode == 1) {
-                            for (int k = 0; k < VPAD_MAX_SLOTS; k++) {
-                                if (k != s && g_slots[k].active && !g_slots[k].is_copilot &&
-                                    g_slots[k].user_identified && g_slots[k].bound_user_id == SCE_USER_SERVICE_USER_ID_INVALID) {
-                                    vpad_convert_to_copilot(k, s, "Profile Moved", true);
-                                }
-                            }
+                    if (holder >= 0) {
+                        if (!g_slots[s].hint_conflict_logged) {
+                            g_slots[s].hint_conflict_logged = true;
+                            daemon_log(LOG_LEVEL_INFO,
+                                       "Virtual slot %d: light-bar colour points at '%s', which slot %d already has -- waiting for its own profile",
+                                       s, g_slots[holder].assigned_username, holder);
                         }
+                        g_slots[s].remote_slot_hint = -1;
+                        continue;
+                    }
+                    if (vpad_assign_slot_to_user(s, uid, actual_pslot)) {
                         meta_changed = true;
                         continue;
                     }
@@ -1228,6 +1355,12 @@ void vpad_check_user_rebind(ConfigMode mode) {
                     for (int u = 0; u < SCE_USER_SERVICE_MAX_LOGIN_USERS; u++) {
                         SceUserServiceUserId uid = list.userId[u];
                         if (vpad_uid_valid(uid) && !vpad_uid_already_bound(uid, s)) {
+                            if (!g_slots[s].party_handset &&
+                                g_slots[s].picker_circle_us != 0 && g_slots[s].picker_cross_us == 0) {
+                                vpad_park_slot(s, uid);  // its picker was backed out of
+                                meta_changed = true;
+                                break;
+                            }
                             int actual_pslot = u + 1;
                             if (p_sceUserServiceGetUserColor) {
                                 int ucol = -1;
@@ -1245,10 +1378,17 @@ void vpad_check_user_rebind(ConfigMode mode) {
                 }
             }
 
-            // Overflow Protection: If PS4 already has 4 users signed in (max Orbis OS limit) and a 5th+ virtual
-            // controller could not obtain its own profile after 3.2s, attach as Co-Pilot (or evict idle slot).
-            if (num_logged_in >= SCE_USER_SERVICE_MAX_LOGIN_USERS && g_slots[s].opened_at_us != 0 &&
-                (now_rebind - g_slots[s].opened_at_us) >= 3200000ULL && g_daemon_config.overflow_mode != 0) {
+            // Overflow Protection: If PS4 already has 4 users signed in (max Orbis OS limit), every one of them
+            // already has a live pad of its own, and a 5th+ virtual controller still has no profile after 15 s,
+            // attach as Co-Pilot (or evict idle slot). A pad whose owner is still on the profile picker, or
+            // that could take a signed-in account nobody is holding, is never folded into someone else.
+            int held_users = 0;
+            for (int u = 0; u < SCE_USER_SERVICE_MAX_LOGIN_USERS; u++) {
+                if (vpad_uid_valid(list.userId[u]) && vpad_uid_already_bound(list.userId[u], s)) held_users++;
+            }
+            if (num_logged_in >= SCE_USER_SERVICE_MAX_LOGIN_USERS && held_users >= num_logged_in &&
+                g_slots[s].opened_at_us != 0 &&
+                (now_rebind - g_slots[s].opened_at_us) >= 15000000ULL && g_daemon_config.overflow_mode != 0) {
                 if (g_daemon_config.overflow_mode == 1) {
                     int target = vpad_pick_copilot_target(s);
                     if (target >= 0 && vpad_convert_to_copilot(s, target, "4 Users Full", true)) {
@@ -1419,6 +1559,48 @@ int vpad_slot_open_dev_ex(VPadSource source, uint64_t device_key, bool party_han
     if (slot < 0) {
         daemon_log(LOG_LEVEL_WARN, "vpad_slot_open: All %d virtual pad slots are occupied", VPAD_MAX_SLOTS);
         return -1;
+    }
+
+    /*
+     * One Buzz! hub is one controller to the console.
+     *
+     * The PS4 takes four controllers at a time, its own DualShock 4 included.
+     * Giving every handset a pad of its own spent all four on one hub: with a
+     * DualShock 4 on, the fourth handset could not get a pad. The handsets all
+     * share the account in front anyway, so the first handset that presses
+     * something opens the hub's pad and every other handset of that hub rides
+     * on it (a Co-Pilot with no kernel device). Each handset still keeps its
+     * own slot here -- its own colour bits in the party state file -- so a
+     * Buzz! game script still tells the four apart.
+     */
+    if (party_handset) {
+        int host = -1;
+        for (int i = 0; i < VPAD_MAX_SLOTS; i++) {
+            if (g_slots[i].active && g_slots[i].party_handset && !g_slots[i].is_copilot &&
+                g_slots[i].handle >= 0 && g_slots[i].source == source &&
+                (g_slots[i].device_key >> 8) == (device_key >> 8)) {
+                host = i;
+                break;
+            }
+        }
+        if (host >= 0) {
+            memset(&g_slots[slot], 0, sizeof(VPadSlotState));
+            g_slots[slot].handle = -1;
+            g_slots[slot].active = true;
+            g_slots[slot].source = source;
+            g_slots[slot].device_key = device_key;
+            g_slots[slot].bound_user_id = SCE_USER_SERVICE_USER_ID_INVALID;
+            g_slots[slot].opened_at_us = daemon_sys_time_us();
+            g_slots[slot].last_input_rx_us = g_slots[slot].opened_at_us;
+            g_slots[slot].remote_slot_hint = -1;
+            g_slots[slot].copilot_target_slot = -1;
+            g_slots[slot].party_handset = true;
+            vpad_convert_to_copilot(slot, host, "Buzz! hub", false);
+            daemon_log(LOG_LEVEL_INFO, "Buzz! handset (key 0x%llX) shares the hub's pad on slot %d -- no extra console controller",
+                       (unsigned long long)device_key, host);
+            if (out_slot) *out_slot = slot;
+            return 0;
+        }
     }
 
     // Settle guards: allow SceLoginMgr time after AddDevice AND allow SceMbus time after DeleteDevice on reconnect
@@ -1856,6 +2038,39 @@ int vpad_send_data_slot(int slot, const OrbisPadData *data) {
     }
 
     uint64_t now = daemon_sys_time_us();
+
+    // Cancelled profile picker (see "cancelled picker"): watch Cross/Circle while the pad has no profile,
+    // and while it is parked let only PS through -- PS re-plugs it for a fresh picker.
+    OrbisPadData parked_in;
+    if (!g_slots[slot].party_handset && !g_slots[slot].is_copilot && !g_slots[slot].user_identified) {
+        uint32_t prev = g_slots[slot].has_raw_input ? g_slots[slot].last_raw_input.buttons : 0;
+        uint32_t pressed = data->buttons & ~prev;
+        if (pressed & DS4_BUTTON_CIRCLE) g_slots[slot].picker_circle_us = now;
+        if (pressed & DS4_BUTTON_CROSS)  g_slots[slot].picker_cross_us = now;
+    }
+    if (g_slots[slot].parked) {
+        bool ps = (data->buttons & DS4_BUTTON_PS) != 0;
+        bool ps_edge = ps && !g_slots[slot].parked_ps_down;
+        g_slots[slot].parked_ps_down = ps;
+        if (ps_edge) {
+            vpad_replug_for_picker(slot);
+        }
+        parked_in = *data;
+        parked_in.buttons = 0;
+        parked_in.leftStick.x = 128;  parked_in.leftStick.y = 128;
+        parked_in.rightStick.x = 128; parked_in.rightStick.y = 128;
+        parked_in.analogButtons.l2 = 0; parked_in.analogButtons.r2 = 0;
+        parked_in.touch.fingers = 0;
+        parked_in.acell.x = 0.0f; parked_in.acell.y = 0.0f; parked_in.acell.z = 0.0f;
+        if (g_slots[slot].parked) {
+            data = &parked_in;   // still parked: drives nobody
+        } else {
+            g_slots[slot].parked_ps_down = false;
+            g_slots[slot].has_raw_input = false;
+            data = &parked_in;   // the PS press that re-plugged it is not passed on
+        }
+    }
+
     g_slots[slot].last_raw_input = *data;
     g_slots[slot].has_raw_input = true;
     if (data->buttons != 0 || data->analogButtons.l2 > 12 || data->analogButtons.r2 > 12 ||
@@ -2080,15 +2295,30 @@ void vpad_poll_rumble(void) {
 
             // Capture PS4 user color signature once bound in "Who is using this controller?"
             // Check Pink/Purple BEFORE Blue/Red so dim/medium P4 Pink (both R>=3 and B>=3) never misclassifies!
-            if ((cr > 0 || cg > 0 || cb > 0) && g_slots[i].remote_slot_hint < 0) {
+            //
+            // Until the pad has a profile the colour is re-read every poll, and a colour only counts once it
+            // has held for half a second: a pad that was just switched on glows Player 1 blue first, and
+            // the colour of the profile really picked for it only shows up after that.
+            if ((cr > 0 || cg > 0 || cb > 0) && !g_slots[i].user_identified) {
+                int cand = -1;
                 if (cr >= 3 && cb >= 3 && cg < cr && cg < cb && cr <= cb * 3 && cb <= cr * 3) {
-                    g_slots[i].remote_slot_hint = 3; // Player 4 Pink/Purple (Dim/Bright safe)
+                    cand = 3; // Player 4 Pink/Purple (Dim/Bright safe)
                 } else if (cb > cr && cb >= cg && cr < 8) {
-                    g_slots[i].remote_slot_hint = 0; // Player 1 Blue
+                    cand = 0; // Player 1 Blue
                 } else if (cr > cg && cr > cb && cb < 8) {
-                    g_slots[i].remote_slot_hint = 1; // Player 2 Red
+                    cand = 1; // Player 2 Red
                 } else if (cg > cr && cg > cb) {
-                    g_slots[i].remote_slot_hint = 2; // Player 3 Green
+                    cand = 2; // Player 3 Green
+                }
+                if (cand >= 0) {
+                    if (g_slots[i].hint_pending != (int8_t)(cand + 1)) {
+                        g_slots[i].hint_pending = (int8_t)(cand + 1);
+                        g_slots[i].hint_since_us = now;
+                        g_slots[i].hint_conflict_logged = false;
+                    } else if (g_slots[i].remote_slot_hint != cand &&
+                               (now - g_slots[i].hint_since_us) >= 500000ULL) {
+                        g_slots[i].remote_slot_hint = (int8_t)cand;
+                    }
                 }
             }
 

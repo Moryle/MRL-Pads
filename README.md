@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-1.4.2-blueviolet?style=for-the-badge" alt="Version 1.4.2"/>
+  <img src="https://img.shields.io/badge/Version-1.4.4-blueviolet?style=for-the-badge" alt="Version 1.4.4"/>
   <img src="https://img.shields.io/badge/GoldHEN-2.4b18.10%2B-0070D1?style=for-the-badge" alt="GoldHEN 2.4b18.10+"/>
   <img src="https://img.shields.io/badge/Platform-PS4-blue?style=for-the-badge" alt="PS4"/>
   <img src="https://img.shields.io/badge/License-MIT-orange?style=for-the-badge" alt="MIT"/>

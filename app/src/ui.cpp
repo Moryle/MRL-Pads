@@ -1027,7 +1027,8 @@ static std::vector<UiControllerEntry> build_unified_controllers(const HidStatus&
             hub = &list.back();
         }
         int b = hub->buzzCount++;
-        if (d.user_confirmed && !d.is_copilot) {
+        // Handsets after the first ride the hub's one pad (Co-Pilots); they have joined all the same.
+        if (d.user_confirmed) {
             hub->buzzOn[b] = true;
             hub->buzzUser[b] = d.user_name;
             hub->buzzJoined++;
