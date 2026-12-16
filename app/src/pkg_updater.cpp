@@ -15,6 +15,7 @@
 
 #include <stdarg.h>
 #include <time.h>
+#include <fcntl.h>
 
 // Use custom typed wrappers to invoke symbols with their real parameters
 extern "C" {
@@ -23,7 +24,9 @@ extern "C" {
     int ofHttpSetResponseHeaderMaxSize(int id, size_t size) __asm__("sceHttpSetResponseHeaderMaxSize");
 }
 
-#define GITHUB_API_LATEST_RELEASE "local://morylepad"
+// Latest stable release of MRL Pad's; its MRL_Pads.pkg asset is the update.
+#define GITHUB_API_LATEST_RELEASE "https://api.github.com/repos/Moryle/MRL-Pads/releases/latest"
+#define UPDATE_PKG_ASSET          "MRL_Pads.pkg"
 #define HTTP_USER_AGENT "MorylePad-Studio/" MORYLEFAMILY_VERSION_RAW " PS4"
 
 #define ONEFAMILY_NET_POOLSIZE    (256 * 1024)
@@ -329,14 +332,14 @@ bool PkgUpdater::query_latest_release(std::string& outTag, std::string& outPkgUr
         return false; // Pre-release tags strictly ignored
     }
 
-    // 2. Look for "onefamily_companion.pkg" in assets
-    size_t pkgPos = jsonBody.find("\"onefamily_companion.pkg\"");
+    // 2. Look for the MRL_Pads.pkg asset
+    size_t pkgPos = jsonBody.find("\"" UPDATE_PKG_ASSET "\"");
     if (pkgPos == std::string::npos) {
-        pkgPos = jsonBody.find("onefamily_companion.pkg");
+        pkgPos = jsonBody.find(UPDATE_PKG_ASSET);
     }
     if (pkgPos == std::string::npos) return false;
 
-    // Search for browser_download_url AFTER pkgPos to ensure we match onefamily_companion.pkg
+    // Search for browser_download_url AFTER pkgPos to ensure we match MRL_Pads.pkg
     size_t urlKey = jsonBody.find("\"browser_download_url\"", pkgPos);
     if (urlKey == std::string::npos) return false;
 
@@ -568,12 +571,77 @@ bool PkgUpdater::download_file(const std::string& initialUrl, const std::string&
     return false;
 }
 
+// Size of a file through lseek, not stat: the toolchain's struct stat does not
+// match the PS4 kernel's layout (see hid_profile.cpp), so st_size is unreliable.
+static int64_t file_size_or_minus1(const char* path) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    off_t end = lseek(fd, 0, SEEK_END);
+    close(fd);
+    return (int64_t)end;
+}
+
+/*
+ * Runs once each time the app opens. If GitHub has a newer stable release, its
+ * MRL_Pads.pkg is downloaded to /data/pkg on its own -- no button press -- and
+ * the app says it is ready. Installing stays a GoldHEN Package Installer step:
+ * an app cannot replace its own package while it is running.
+ */
 void PkgUpdater::run() {
-    // Local Moryle Family custom build: never overwrite with upstream OneFamily releases
+    if (!check_network_ready()) {
+        pthread_mutex_lock(&m_mutex);
+        m_state = UPDATER_IDLE;
+        m_statusMessage = "Offline - update check skipped";
+        m_threadRunning = false;
+        pthread_mutex_unlock(&m_mutex);
+        return;
+    }
+
+    std::string tag, pkgUrl;
+    uint64_t pkgSize = 0;
+    if (!query_latest_release(tag, pkgUrl, pkgSize)) {
+        pthread_mutex_lock(&m_mutex);
+        m_state = UPDATER_ERROR;
+        m_statusMessage = "Could not reach GitHub to check for updates";
+        m_threadRunning = false;
+        pthread_mutex_unlock(&m_mutex);
+        return;
+    }
+
     pthread_mutex_lock(&m_mutex);
-    m_latestVersion = m_currentVersion;
-    m_state = UPDATER_UP_TO_DATE;
-    m_statusMessage = "Moryle Family Custom Build (" + m_currentVersion + ")";
+    m_latestVersion = tag;
+    m_pkgDownloadUrl = pkgUrl;
+    m_expectedPkgSize = pkgSize;
+    if (!is_version_newer(tag, m_currentVersion)) {
+        m_state = UPDATER_UP_TO_DATE;
+        m_statusMessage = "MRL Pad's is up to date (" + m_currentVersion + ")";
+        m_threadRunning = false;
+        pthread_mutex_unlock(&m_mutex);
+        return;
+    }
+    m_state = UPDATER_UPDATE_AVAILABLE;
+    m_statusMessage = "New version " + tag + " found - downloading...";
+    pthread_mutex_unlock(&m_mutex);
+
+    // Already downloaded on an earlier launch and not installed yet: keep it.
+    int64_t have = file_size_or_minus1(m_targetPkgPath.c_str());
+    bool ok = (pkgSize > 0 && have == (int64_t)pkgSize);
+    if (!ok) {
+        pthread_mutex_lock(&m_mutex);
+        m_state = UPDATER_DOWNLOADING;
+        m_statusMessage = "Downloading " + tag + "...";
+        pthread_mutex_unlock(&m_mutex);
+        ok = download_file(pkgUrl, m_targetPkgPath, pkgSize);
+    }
+
+    pthread_mutex_lock(&m_mutex);
+    if (ok) {
+        m_state = UPDATER_DOWNLOAD_SUCCESS;
+        m_statusMessage = tag + " is ready: install /data/pkg/" UPDATE_PKG_ASSET " in GoldHEN's Package Installer";
+    } else {
+        m_state = UPDATER_ERROR;
+        m_statusMessage = "Update download failed - check network or free space";
+    }
     m_threadRunning = false;
     pthread_mutex_unlock(&m_mutex);
 }

@@ -3,6 +3,13 @@
 All notable changes are documented in this file. MRL Pad's is built on
 OneFamily; entries before v1.4.0 are from OneFamily.
 
+## [v1.4.1] - MRL Pad's
+
+- **Auto-update:** the app checks GitHub Releases when it opens and downloads a newer `MRL_Pads.pkg` to `/data/pkg` by itself, then tells you to install it with GoldHEN's Package Installer.
+- **Buzz! notification icon:** just the buzzer, on a transparent background.
+- **README:** MRL Pad's logo and a screenshots gallery.
+- **Privacy:** the app package no longer contains the build machine's folder path; demo data uses neutral names, addresses and firmware.
+
 ## [v1.4.0] - MRL Pad's
 
 ### Buzz! controllers

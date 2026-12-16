@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/mrl_logo.png" alt="MRL Pad's logo" width="520"/>
+</p>
+
 <h1 align="center">MRL Pad's</h1>
 <p align="center">
   <b>Use PS5, Xbox, Switch, PC and Buzz! controllers on a jailbroken PS4.</b><br>
@@ -6,15 +10,11 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-1.4.0-blueviolet?style=for-the-badge" alt="Version 1.4.0"/>
+  <img src="https://img.shields.io/badge/Version-1.4.1-blueviolet?style=for-the-badge" alt="Version 1.4.1"/>
   <img src="https://img.shields.io/badge/GoldHEN-2.4b18.10%2B-0070D1?style=for-the-badge" alt="GoldHEN 2.4b18.10+"/>
   <img src="https://img.shields.io/badge/Platform-PS4-blue?style=for-the-badge" alt="PS4"/>
   <img src="https://img.shields.io/badge/License-MIT-orange?style=for-the-badge" alt="MIT"/>
   <a href="https://discord.gg/4rtd39HbH"><img src="https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Join the Discord"/></a>
-</p>
-
-<p align="center">
-  <img src="assets/screenshots/mrl_controllers.jpg" width="90%" alt="MRL Pad's Controllers screen with a Buzz! hub, a DualSense and an Xbox controller"/>
 </p>
 
 ---
@@ -22,18 +22,19 @@
 ## Contents
 
 1. [What it does](#what-it-does)
-2. [Supported controllers](#supported-controllers)
-3. [What you need](#what-you-need)
-4. [Install, step by step](#install-step-by-step)
-5. [Using your controllers](#using-your-controllers)
-6. [Buzz! controllers](#buzz-controllers)
-7. [Updating](#updating)
-8. [Troubleshooting](#troubleshooting)
-9. [Uninstalling](#uninstalling)
-10. [Building from source](#building-from-source)
-11. [Community & help](#community--help)
-12. [Credits](#credits)
-13. [License](#license)
+2. [Screenshots](#screenshots)
+3. [Supported controllers](#supported-controllers)
+4. [What you need](#what-you-need)
+5. [Install, step by step](#install-step-by-step)
+6. [Using your controllers](#using-your-controllers)
+7. [Buzz! controllers](#buzz-controllers)
+8. [Updating](#updating)
+9. [Troubleshooting](#troubleshooting)
+10. [Uninstalling](#uninstalling)
+11. [Building from source](#building-from-source)
+12. [Community & help](#community--help)
+13. [Credits](#credits)
+14. [License](#license)
 
 ---
 
@@ -50,6 +51,41 @@ home screen, the quick menu, sign-in, settings and every game.
   DualSense lightbars, adjust deadzones and remap buttons.
 - **Pop-ups with pictures:** when a controller connects or disconnects you see
   which kind it is (Buzz!, PS5, PS4, Xbox or Switch).
+- **Updates itself:** new versions download automatically from GitHub.
+
+---
+
+## Screenshots
+
+<p align="center">
+  <b>PS4 Home Screen</b><br>
+  <img src="assets/screenshots/mrl_ps4_home.jpg" width="85%" alt="MRL Pad's on the PS4 home screen"/>
+</p>
+
+<p align="center">
+  <b>Your Controllers & Live Buzz! Tester</b><br>
+  <img src="assets/screenshots/mrl_controllers.jpg" width="85%" alt="Controllers screen with a Buzz! hub, a DualSense and an Xbox controller"/>
+</p>
+
+<p align="center">
+  <b>Color Studio (DualSense Lightbar)</b><br>
+  <img src="assets/screenshots/mrl_color_studio.jpg" width="85%" alt="Color Studio tab"/>
+</p>
+
+<p align="center">
+  <b>Settings (Applied Live)</b><br>
+  <img src="assets/screenshots/mrl_settings.jpg" width="85%" alt="Settings tab"/>
+</p>
+
+<p align="center">
+  <b>Input Tester & Stick-Drift Calibration</b><br>
+  <img src="assets/screenshots/mrl_input_tester.jpg" width="85%" alt="Input Tester tab"/>
+</p>
+
+<p align="center">
+  <b>System Info</b><br>
+  <img src="assets/screenshots/mrl_system_info.jpg" width="85%" alt="System info tab"/>
+</p>
 
 ---
 
@@ -94,7 +130,7 @@ needs firmware 9.00 or newer.
    it copies the background daemon to `/data/payloads/morylepad.bin` and adds it
    to GoldHEN's auto-start list.
 5. **Restart the PS4 completely** (not Rest Mode).
-6. A pop-up **"MorylePad Daemon v1.4.0 Active"** appears after boot. Plug in or pair
+6. A pop-up **"MorylePad Daemon v1.4.1 Active"** appears after boot. Plug in or pair
    your controllers. Done.
 
 > [!TIP]
@@ -167,9 +203,16 @@ MRLBUZZ1 seq=<n> word=<hex> conn=<hex>
 
 ## Updating
 
-Install the new `MRL_Pads.pkg` over the old one, open the app once (it copies the
-new daemon), then **restart the PS4**. The background daemon only changes on a
-restart.
+**Automatic:** every time you open MRL Pad's with the PS4 online, it checks this
+GitHub page. When there's a new version it **downloads it by itself** to
+`/data/pkg/MRL_Pads.pkg` and tells you when it's ready. Then:
+
+1. Open GoldHEN's **Package Installer** and install `MRL_Pads.pkg`.
+2. Open MRL Pad's once (it copies the new daemon).
+3. **Restart the PS4.** The background daemon only changes on a restart.
+
+**By hand:** download `MRL_Pads.pkg` from [Releases](../../releases) and follow the
+same three steps.
 
 ---
 

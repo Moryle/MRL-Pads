@@ -363,7 +363,7 @@ static void init_preview_base(AppConfig& cfg, HidStatus& status, TesterState& te
         status.user_name = "Player 1";
         status.battery_pct = 85;
         status.extended_mode = true;
-        status.fw_bcd = "0x1402";
+        status.fw_bcd = "0x1250";
         status.cap_rc = 0; status.cap_stage = 1; status.cap_cands = 3; status.cap_mac_hits = 1;
         status.ctx_off = "0x2612750";
         status.ps4_count = 1; status.ps5_count = 3; status.xbox_count = 1; status.buzz_count = 4; status.switch_count = 1;

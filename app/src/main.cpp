@@ -1089,8 +1089,12 @@ int main() {
         // Auto-notify user as soon as an online update is detected
         UpdaterState curUpState = updater.get_state();
         if (lastUpdaterState != UPDATER_UPDATE_AVAILABLE && curUpState == UPDATER_UPDATE_AVAILABLE) {
-            toastText = "Update available: " + updater.get_latest_version() + "! Press L1/R1 to visit Info";
+            toastText = "Update " + updater.get_latest_version() + " found - downloading it for you...";
             toastFrames = 240; // ~4s notification toast
+        }
+        if (lastUpdaterState != UPDATER_DOWNLOAD_SUCCESS && curUpState == UPDATER_DOWNLOAD_SUCCESS) {
+            toastText = "Update " + updater.get_latest_version() + " ready! Install MRL_Pads.pkg from GoldHEN Package Installer";
+            toastFrames = 600; // ~10s: this one asks you to do something
         }
         lastUpdaterState = curUpState;
 
