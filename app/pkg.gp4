@@ -62,6 +62,7 @@
 		<file targ_path="assets/icons/btn_dpad_right.png" orig_path="assets/icons/btn_dpad_right.png" />
 		<file targ_path="assets/icons/card_icon_remap.png" orig_path="assets/icons/card_icon_remap.png" />
 		<file targ_path="assets/icons/mrl_logo.png" orig_path="assets/icons/mrl_logo.png" />
+		<file targ_path="assets/icons/mrl_logo_large.png" orig_path="assets/icons/mrl_logo_large.png" />
 		<file targ_path="assets/payload/morylepad.bin" orig_path="assets/payload/morylepad.bin" />
 		<file targ_path="assets/icons/notify_buzz.png" orig_path="assets/icons/notify_buzz.png" />
 		<file targ_path="assets/icons/notify_ps5.png" orig_path="assets/icons/notify_ps5.png" />

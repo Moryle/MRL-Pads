@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-1.4.1-blueviolet?style=for-the-badge" alt="Version 1.4.1"/>
+  <img src="https://img.shields.io/badge/Version-1.4.2-blueviolet?style=for-the-badge" alt="Version 1.4.2"/>
   <img src="https://img.shields.io/badge/GoldHEN-2.4b18.10%2B-0070D1?style=for-the-badge" alt="GoldHEN 2.4b18.10+"/>
   <img src="https://img.shields.io/badge/Platform-PS4-blue?style=for-the-badge" alt="PS4"/>
   <img src="https://img.shields.io/badge/License-MIT-orange?style=for-the-badge" alt="MIT"/>
@@ -130,7 +130,7 @@ needs firmware 9.00 or newer.
    it copies the background daemon to `/data/payloads/morylepad.bin` and adds it
    to GoldHEN's auto-start list.
 5. **Restart the PS4 completely** (not Rest Mode).
-6. A pop-up **"MorylePad Daemon v1.4.1 Active"** appears after boot. Plug in or pair
+6. A pop-up **"MorylePad Daemon v1.4.2 Active"** appears after boot. Plug in or pair
    your controllers. Done.
 
 > [!TIP]
@@ -203,9 +203,10 @@ MRLBUZZ1 seq=<n> word=<hex> conn=<hex>
 
 ## Updating
 
-**Automatic:** every time you open MRL Pad's with the PS4 online, it checks this
-GitHub page. When there's a new version it **downloads it by itself** to
-`/data/pkg/MRL_Pads.pkg` and tells you when it's ready. Then:
+**Automatic:** every time you open MRL Pad's it starts with **"Checking for
+updates…"**. If nothing is new (or you're offline) it goes straight in. If there
+is a new version, it shows a download screen with a progress bar, saves the
+update to `/data/pkg/MRL_Pads.pkg`, and tells you when it's ready. Then:
 
 1. Open GoldHEN's **Package Installer** and install `MRL_Pads.pkg`.
 2. Open MRL Pad's once (it copies the new daemon).

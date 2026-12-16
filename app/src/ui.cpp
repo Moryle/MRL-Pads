@@ -200,6 +200,7 @@ UI::UI()
 UI::~UI() {
     free_icon(xboxLogo);
     free_icon(mrlLogo);
+    free_icon(mrlLogoLarge);
     free_icon(padPs5);
     free_icon(padPs4);
     free_icon(padXbox);
@@ -419,6 +420,7 @@ bool UI::init(Scene2D* scene) {
 
     xboxLogo     = load_icon("/app0/assets/icons/xbox_logo.png");
     mrlLogo      = load_icon("/app0/assets/icons/mrl_logo.png");
+    mrlLogoLarge = load_icon("/app0/assets/icons/mrl_logo_large.png");
     padPs5       = load_icon("/app0/assets/images/pad_ps5.png");
     padPs4       = load_icon("/app0/assets/images/pad_ps4.png");
     padXbox      = load_icon("/app0/assets/images/pad_xbox.png");
@@ -2446,6 +2448,94 @@ void UI::render(Scene2D* scene, const AppConfig& cfg, int currentTabId, int sele
         int boxX = 960 - boxW / 2, boxY = 852, boxH = 44;
         draw_glow_box(scene, boxX, boxY, boxW, boxH, 10, Color{ 16, 40, 82 }, COLOR_BLUE_MAIN, COLOR_BLUE_GLOW);
         draw_text_centered(scene, fit_text(scene, toastMsg, fontCardTitle, boxW - 40), fontCardTitle, 960, boxY + 29, COLOR_WHITE);
+    }
+}
+
+void UI::render_update_screen(Scene2D* scene, int phase, int percent, uint64_t received, uint64_t total,
+                              const std::string& version, int frameID) {
+    if (!scene) return;
+    draw_backdrop(scene);
+    const int cx = 960;
+
+    // Logo, large and centred (keeps the file's aspect ratio)
+    const ImageRGBA& big = (mrlLogoLarge.pixels && mrlLogoLarge.width > 0) ? mrlLogoLarge : mrlLogo;
+    if (big.pixels && big.width > 0) {
+        int lw = 560, lh = (big.height * lw) / big.width;
+        draw_image_scaled(scene, big, cx - lw / 2, 250 - lh / 2, lw, lh);
+    } else {
+        draw_text_centered(scene, "MRL Pad's", fontTitle, cx, 260, COLOR_WHITE);
+    }
+
+    const int py = 470, pw = 820, ph = 300, px = cx - pw / 2;
+    draw_rounded_rect(scene, px, py, pw, ph, 18, COLOR_GLASS_PANEL);
+    draw_rounded_outline(scene, px, py, pw, ph, 18, COLOR_GLASS_BORDER, 1);
+
+    if (phase == 0) {
+        // Spinner: 12 dots, a bright head chasing round
+        const int sx = cx, sy = py + 110, R = 38;
+        int head = (frameID / 4) % 12;
+        for (int i = 0; i < 12; i++) {
+            float a = (float)i * 6.2831853f / 12.0f - 1.5707963f;
+            int dx = (int)(cosf(a) * R), dy = (int)(sinf(a) * R);
+            int age = (head - i + 12) % 12;
+            float k = 1.0f - age / 12.0f;
+            Color c = blend_color(Color{ 20, 40, 80 }, COLOR_BLUE_BRIGHT, k);
+            draw_circle(scene, sx + dx, sy + dy, age == 0 ? 8 : 6, c);
+        }
+        draw_text_centered(scene, "Checking for updates...", fontTitle, cx, py + 210, COLOR_WHITE);
+        draw_text_centered(scene, "This only takes a moment", fontCardDesc, cx, py + 252, COLOR_TEXT_MUTED);
+    } else if (phase == 1) {
+        char title[96];
+        snprintf(title, sizeof(title), "Downloading update %s", version.c_str());
+        draw_text_centered(scene, title, fontTitle, cx, py + 78, COLOR_WHITE);
+
+        int bx = px + 60, bw = pw - 120, by = py + 128, bh = 26;
+        if (percent < 0) percent = 0;
+        if (percent > 100) percent = 100;
+        draw_rounded_rect(scene, bx, by, bw, bh, bh / 2, Color{ 10, 20, 38 });
+        int fw = (bw * percent) / 100;
+        if (fw > bh) {
+            draw_rounded_rect(scene, bx, by, fw, bh, bh / 2, COLOR_BLUE_MAIN);
+            // moving sheen on the filled part
+            int sh = bx + ((frameID * 9) % (fw + 120)) - 60;
+            for (int i = 0; i < 60; i++) {
+                int xx = sh + i;
+                if (xx > bx + 4 && xx < bx + fw - 4) {
+                    uint8_t a = (uint8_t)(70 - abs(i - 30) * 2);
+                    for (int yy = by + 4; yy < by + bh - 4; yy++) scene->DrawPixelBlend(xx, yy, COLOR_WHITE, a);
+                }
+            }
+        }
+        draw_rounded_outline(scene, bx, by, bw, bh, bh / 2, COLOR_BLUE_BRIGHT, 1);
+
+        char pct[16];
+        snprintf(pct, sizeof(pct), "%d%%", percent);
+        draw_text_centered(scene, pct, fontTitle, cx, py + 214, COLOR_BLUE_BRIGHT);
+        char mb[64];
+        snprintf(mb, sizeof(mb), "%.1f MB of %.1f MB", received / 1048576.0, total / 1048576.0);
+        draw_text_centered(scene, mb, fontCardDesc, cx, py + 252, COLOR_TEXT_MUTED);
+    } else {
+        draw_circle(scene, cx, py + 72, 30, COLOR_OK_GREEN);
+        draw_text_centered(scene, "OK", fontCardTitle, cx, py + 81, COLOR_WHITE);
+        char title[96];
+        snprintf(title, sizeof(title), "Update %s downloaded", version.c_str());
+        draw_text_centered(scene, title, fontTitle, cx, py + 150, COLOR_WHITE);
+        draw_text_centered(scene, "1. GoldHEN Package Installer  ->  install MRL_Pads.pkg", fontValue, cx, py + 200, COLOR_BLUE_BRIGHT);
+        draw_text_centered(scene, "2. Open MRL Pad's once, then restart the PS4", fontValue, cx, py + 240, COLOR_BLUE_BRIGHT);
+    }
+
+    // Footer
+    scene->DrawRectangle(SAFE_X, FOOTER_DIV_Y, SAFE_W, 2, COLOR_DIVIDER);
+    char ver[64];
+    snprintf(ver, sizeof(ver), "MRL Pad's %s", MORYLEFAMILY_VERSION_STRING);
+    draw_text(scene, ver, fontCardTitle, SAFE_X, FOOTER_DIV_Y + 40, COLOR_WHITE);
+    draw_text(scene, "Updates come from github.com/Moryle/MRL-Pads", fontFooter, SAFE_X, FOOTER_DIV_Y + 66, COLOR_TEXT_MUTED);
+    if (phase == 1) {
+        FooterActionItem a[1] = { { &btnCircle, "Skip (keeps downloading)", COLOR_TEXT_MUTED } };
+        draw_footer_legend(scene, fontFooter, a, 1, SAFE_R, FOOTER_DIV_Y + 46);
+    } else if (phase == 2) {
+        FooterActionItem a[1] = { { &btnCross, "Continue", COLOR_BLUE_BRIGHT } };
+        draw_footer_legend(scene, fontFooter, a, 1, SAFE_R, FOOTER_DIV_Y + 46);
     }
 }
 

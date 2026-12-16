@@ -328,6 +328,53 @@ int main() {
     for (int i = 0; i < 4; i++) padHandles[i] = -1;
     refresh_pad_handles(padHandles, userId, &tester);
 
+    /*
+     * Startup update check. "Checking for updates" first; with nothing new (or
+     * offline, or GitHub not answering within 8 s) the app just continues. A
+     * newer release gets a download screen with a progress bar, then a "ready"
+     * screen with the install steps. Circle skips the download screen; the
+     * download carries on in the background and the in-app toast reports it.
+     */
+    PkgUpdater& updater = PkgUpdater::instance();
+    updater.start_check();
+    {
+        int upFrames = 0;
+        uint32_t upPrev = 0;
+        for (;;) {
+            uint32_t btns = 0;
+            for (int i = 0; i < 4; i++) {
+                if (padHandles[i] < 0) continue;
+                OrbisPadData samples[16];
+                memset(samples, 0, sizeof(samples));
+                int n = scePadRead(padHandles[i], samples, 16);
+                for (int k = 0; k < n; k++) if (samples[k].connected) btns |= samples[k].buttons;
+            }
+            uint32_t pressed = btns & ~upPrev;
+            upPrev = btns;
+
+            UpdaterState st = updater.get_state();
+            int phase = -1;   // -1: leave this screen
+            if (st == UPDATER_CHECKING || st == UPDATER_IDLE) {
+                // IDLE before the thread starts, or after "offline": give it a moment, then go
+                phase = (upFrames < 480 && !(st == UPDATER_IDLE && upFrames > 30)) ? 0 : -1;
+            } else if (st == UPDATER_UPDATE_AVAILABLE || st == UPDATER_DOWNLOADING) {
+                phase = (pressed & ORBIS_PAD_BUTTON_CIRCLE) ? -1 : 1;
+            } else if (st == UPDATER_DOWNLOAD_SUCCESS) {
+                phase = (pressed & (ORBIS_PAD_BUTTON_CROSS | ORBIS_PAD_BUTTON_CIRCLE | ORBIS_PAD_BUTTON_OPTIONS)) ? -1 : 2;
+            }
+            if (phase < 0) break;   // up to date / error / timed out / dismissed
+
+            UpdaterProgress pr = updater.get_progress();
+            ui->render_update_screen(scene, phase, pr.percent, pr.bytesReceived, pr.totalBytes,
+                                     updater.get_latest_version(), upFrames);
+            scene->SubmitFlip(upFrames);
+            scene->FrameWait(upFrames);
+            dismiss_ps4_splash_screen();
+            scene->FrameBufferSwap();
+            upFrames++;
+        }
+    }
+
     // Check if First-Launch Setup Wizard or Payload Update is required
     bool isInstalled = Installer::isInstalled();
     bool isUpToDate = Installer::isPayloadUpToDate();
@@ -413,10 +460,9 @@ int main() {
     int remapSelectedRow = 0;
     bool remapTestMode = false;
 
-    // Start background check for online PKG updates
-    PkgUpdater& updater = PkgUpdater::instance();
-    updater.start_check();
-    UpdaterState lastUpdaterState = UPDATER_IDLE;
+    // The update check started before the setup wizard; don't repeat the
+    // toasts for what the startup screen already showed.
+    UpdaterState lastUpdaterState = updater.get_state();
 
     // Main Interaction Loop
     for (;;) {

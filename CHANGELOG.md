@@ -3,6 +3,10 @@
 All notable changes are documented in this file. MRL Pad's is built on
 OneFamily; entries before v1.4.0 are from OneFamily.
 
+## [v1.4.2] - MRL Pad's
+
+- **Update check at startup:** the app opens on a "Checking for updates" screen. Nothing new (or offline, or no answer within 8 s): it goes straight in. A new version gets a download screen with a progress bar, then a "ready" screen with the install steps. Circle skips the download screen; the download continues in the background.
+
 ## [v1.4.1] - MRL Pad's
 
 - **Auto-update:** the app checks GitHub Releases when it opens and downloads a newer `MRL_Pads.pkg` to `/data/pkg` by itself, then tells you to install it with GoldHEN's Package Installer.

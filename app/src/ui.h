@@ -118,6 +118,9 @@ public:
                 bool controllerEditorOpen = false,
                 int controllerEditorSection = 0);
     void render_wizard(Scene2D* scene, const InstallResult& res, int frameID);
+    // Startup update screen. phase: 0 = checking, 1 = downloading, 2 = ready to install.
+    void render_update_screen(Scene2D* scene, int phase, int percent, uint64_t received, uint64_t total,
+                              const std::string& version, int frameID);
 
 private:
     std::vector<uint32_t> bgBuffer;
@@ -135,6 +138,7 @@ private:
 
     ImageRGBA xboxLogo;
     ImageRGBA mrlLogo;
+    ImageRGBA mrlLogoLarge;   // startup update screen
     ImageRGBA padPs5;
     ImageRGBA padPs4;
     ImageRGBA padXbox;

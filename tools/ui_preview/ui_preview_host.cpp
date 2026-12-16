@@ -438,6 +438,7 @@ int main(int argc, char** argv) {
         int toastFrames = 0;
         std::string toastStr;
         int hue = -1, sat = 100;
+        int updatePhase = -1, updatePct = 0, updateFrame = 0;
 
         for (int i = 3; i < argc; i++) {
             std::string kv(argv[i]);
@@ -468,6 +469,9 @@ int main(int argc, char** argv) {
                 pad.connected = 1;
             }
             else if (k == "tab") tab = iv;
+            else if (k == "update") updatePhase = iv;          // startup update screen: 0/1/2
+            else if (k == "update_pct") updatePct = iv;
+            else if (k == "update_frame") updateFrame = iv;
             else if (k == "wizard") wizard = (iv != 0);
             else if (k == "ctrl_row") ctrlRow = iv;
             else if (k == "editor") editorOpen = (iv != 0);
@@ -573,7 +577,10 @@ int main(int argc, char** argv) {
             host_hsv_to_rgb(hue, sat, cfg.ds_custom_r, cfg.ds_custom_g, cfg.ds_custom_b);
         }
 
-        if (wizard) {
+        if (updatePhase >= 0) {
+            uint64_t total = 10682368ULL;
+            ui->render_update_screen(scene, updatePhase, updatePct, total * updatePct / 100, total, "v1.4.2", updateFrame);
+        } else if (wizard) {
             InstallResult res;
             res.isUpdate = true;
             res.payloadCopied = true;
